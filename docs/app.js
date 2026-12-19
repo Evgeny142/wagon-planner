@@ -8,7 +8,7 @@ const pct = n => n == null ? '—' : new Intl.NumberFormat('ru-RU',{maximumFract
 const stateLabels = {complete:'Собран',possible:'Можно собрать',partial:'Частично',short:'Нет подборки',review:'Сверить'};
 let dispatch=null, report=null, result=null, selected=new Set(), mappings={}, reviewed={}, holds=new Set(), completed=new Set(), dispatchFingerprint=null, revision=0;
 let planStarted=false;
-const openDetails=new Map(),openPaths=new Map();
+const openDetails=new Set(),openPaths=new Map();
 let files={orders:'',wagons:''};
 const completionKey='wagon-planner:completed:v1';
 const activeOrders=()=>dispatch?.orders.filter(o=>!completed.has(o.id))||[];
@@ -143,13 +143,12 @@ function reveal(id){
   const below=detail.getBoundingClientRect().bottom-box.bottom;
   if(top<0||below>0)wrap.scrollTop+=Math.min(top,Math.max(0,below));
 }
-async function toggle(id,checked){
+function toggle(id,checked){
   if(completed.has(id))return;
-  if(checked){selected.add(id);openDetails.set(id,true);}
-  else selected.delete(id);
+  if(checked)selected.add(id);
+  else {selected.delete(id);openDetails.delete(id);}
   renderSelection();
-  await recalc();
-  if(checked&&selected.has(id))reveal(id);
+  recalc();
 }
 function renderSelection(){
   const count=activeOrders().length;
@@ -168,7 +167,7 @@ function archiveSelected() {
   if(planStarted&&orders.some(o=>result?.rows.find(x=>x.id===o.id)?.state!=='complete')&&
       !window.confirm('Некоторые выбранные наряды не подтверждены отчётом как полностью собранные. Убрать выбранные наряды ('+orders.length+') как выполненные?'))return;
   for(const o of orders)completed.add(o.id);
-  selected.clear();
+  selected.clear();openDetails.clear();
   saveCompleted();
   renderSelection();
   recalc();
@@ -240,7 +239,7 @@ function render(){
     const id=esc(o.id),dest=r?matchedDestination(o,result.resolved):o.destination;
     const sub=[o.railway,o.load_date].filter(Boolean).join(' · '),badges=timingBadges(o,r);
     const label=esc(dest+' · '+o.request+' · '+o.order);
-    const expanded=r&&checked&&openDetails.get(o.id)!==false;
+    const expanded=r&&checked&&openDetails.has(o.id);
     const status=r?'<span class="state">'+(r.possible_pct!=null?'<b>'+pct(r.possible_pct)+'</b>':'')+esc(stateLabels[r.state])+'</span>':'';
     const warning=r&&r.state!=='review'&&r.notices.length?'<span class="flag" title="'+esc([...r.issues,...r.notices].join(' · '))+'" aria-label="Есть замечания">!</span>':'';
     return '<tr class="order '+(r?.state||'')+(checked?' selected':'')+'" data-id="'+id+'">'+
@@ -369,7 +368,7 @@ $('reviewArea').addEventListener('click',async e=>{
   const btn=e.target.closest('.locate');
   if(!btn)return;
   const id=btn.dataset.id;
-  selected.add(id);openDetails.set(id,true);switchPage('orders');await recalc();
+  selected.add(id);switchPage('orders');await recalc();
   const row=rowFor(id);
   row?.scrollIntoView({block:'start',inline:'nearest'});
   row?.querySelector('input')?.focus({preventScroll:true});
@@ -382,7 +381,8 @@ $('orderRows').addEventListener('click',e=>{
   const fold=e.target.closest('.fold');
   if(fold){
     const id=fold.dataset.id;
-    openDetails.set(id,fold.getAttribute('aria-expanded')!=='true');
+    if(openDetails.has(id))openDetails.delete(id);
+    else openDetails.add(id);
     render();reveal(id);rowFor(id)?.querySelector('.fold')?.focus({preventScroll:true});return;
   }
   if(e.target.closest('input,button'))return;
@@ -391,11 +391,11 @@ $('orderRows').addEventListener('click',e=>{
 });
 $('completedRows').addEventListener('click',e=>{const button=e.target.closest('.restore-order');if(button)restoreOrder(button.dataset.id);});
 $('selectAll').addEventListener('change',e=>{
-  if(e.target.checked)for(const o of activeOrders())if(!selected.has(o.id))openDetails.set(o.id,false);
+  if(!e.target.checked)openDetails.clear();
   selected=new Set(e.target.checked?activeOrders().map(o=>o.id):[]);
   renderSelection();recalc();
 });
-$('clear').addEventListener('click',()=>{selected.clear();renderSelection();recalc();});
+$('clear').addEventListener('click',()=>{selected.clear();openDetails.clear();renderSelection();recalc();});
 $('removeCompleted').addEventListener('click',archiveSelected);
 $('startCalculation').addEventListener('click',()=>{if(!dispatch||!report||planStarted||selected.size)return;planStarted=true;recalc();});
 $('reviewArea').addEventListener('change',e=>{
