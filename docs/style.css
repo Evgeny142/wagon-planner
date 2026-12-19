@@ -290,4 +290,3 @@ dialog h2{font-size:18px}
 .queue{background:#e2edfb;color:#204e85}
 .deadline{background:#fff0cd;color:#794100}
 .deadline.last,.deadline.late,.deadline.unknown{background:#fce5e1;color:#982c25}
-.waiting{--accent:#758ba3;--tone:#39536d;--fill:#e9eff6}

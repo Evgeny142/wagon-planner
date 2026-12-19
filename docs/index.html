@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Подбор вагонов</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="./style.css?v=20261219-schedule7">
+<link rel="stylesheet" href="./style.css?v=20261219-queue8">
 <script src="./vendor/sax.js" defer></script>
-<script type="module" src="./app.js?v=20261219-schedule7"></script>
+<script type="module" src="./app.js?v=20261219-queue8"></script>
 </head>
 <body>
 <header class="topbar">
@@ -68,7 +68,7 @@
             <th class="check"><input aria-label="Выбрать все наряды" id="selectAll" type="checkbox"></th>
             <th class="ref">Заявка / наряд</th><th class="dest">Направление</th><th class="frac">Фракция</th><th>Собственники</th>
             <th id="quantityHead" class="numeric qty">Нужно</th>
-            <th id="availableHead" class="numeric avail" hidden title="Подходящие вагоны для этого наряда отдельно">Доступно</th>
+            <th id="availableHead" class="numeric avail" hidden title="Подходящие вагоны за вычетом тех, что подобраны для других выбранных нарядов">Доступно</th>
             <th id="possibleHead" class="readiness" hidden title="С учётом подобранных вагонов">Готовность</th>
           </tr></thead>
           <tbody id="orderRows"></tbody>

@@ -1,11 +1,11 @@
 import * as pdf from './vendor/pdf.mjs';
 import {readOrders, readWagons,ownerKey} from './importers.mjs?v=20261219-schedule7';
-import {makePlan,reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './planner.mjs?v=20261219-schedule7';
+import {makePlan,reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './planner.mjs?v=20261219-queue8';
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pct = n => n == null ? '—' : new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1}).format(n)+'%';
-const stateLabels = {waiting:'Ожидание',complete:'Собран',possible:'Можно собрать',partial:'Частично',short:'Нет подборки',review:'Сверить'};
+const stateLabels = {complete:'Собран',possible:'Можно собрать',partial:'Частично',short:'Нет подборки',review:'Сверить'};
 let dispatch=null, report=null, result=null, selected=new Set(), mappings={}, reviewed={}, holds=new Set(), completed=new Set(), dispatchFingerprint=null, revision=0;
 let planStarted=false;
 const openDetails=new Map(),openPaths=new Map();
@@ -241,8 +241,7 @@ function render(){
     const sub=[o.railway,o.load_date].filter(Boolean).join(' · '),badges=timingBadges(o,r);
     const label=esc(dest+' · '+o.request+' · '+o.order);
     const expanded=r&&checked&&openDetails.get(o.id)!==false;
-    const stateText=r?.state==='waiting'?'Ждёт '+r.waiting.queue.replace(' очередь','')+' очереди':stateLabels[r?.state];
-    const status=r?'<span class="state">'+(r.possible_pct!=null?'<b>'+pct(r.possible_pct)+'</b>':'')+esc(stateText)+'</span>':'';
+    const status=r?'<span class="state">'+(r.possible_pct!=null?'<b>'+pct(r.possible_pct)+'</b>':'')+esc(stateLabels[r.state])+'</span>':'';
     const warning=r&&r.state!=='review'&&r.notices.length?'<span class="flag" title="'+esc([...r.issues,...r.notices].join(' · '))+'" aria-label="Есть замечания">!</span>':'';
     return '<tr class="order '+(r?.state||'')+(checked?' selected':'')+'" data-id="'+id+'">'+
       '<td class="check"><input aria-label="Выбрать '+label+'" type="checkbox" data-id="'+id+'" '+(checked?'checked':'')+'></td>'+
@@ -250,7 +249,7 @@ function render(){
       '<td><div class="pair"><strong title="'+esc(dest)+'">'+esc(dest)+'</strong>'+(badges||'<span class="minor" title="'+esc(sub)+'">'+esc(sub)+'</span>')+'</div></td>'+
       '<td>'+esc(o.fraction)+'</td><td>'+ownerCell(o,r)+'</td>'+
       '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+'</td>'+
-      (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'||r.waiting?'—':r.available)+'</td><td><div class="statusline">'+status+warning+
+      (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'?'—':r.available)+'</td><td><div class="statusline">'+status+warning+
       (checked?'<button type="button" class="fold" aria-label="'+(expanded?'Свернуть':'Развернуть')+' подбор · '+label+'" aria-expanded="'+!!expanded+'" data-id="'+id+'"></button>':'')+'</div></td>':'')+'</tr>'+
       (expanded?'<tr class="inline"><td colspan="8">'+detail(o,r)+'</td></tr>':'');
   }).join('')||'<tr><td class="blank" colspan="'+(calculated?8:6)+'">Все наряды убраны. Восстановить их можно в разделе «Выполненные».</td></tr>';
@@ -288,11 +287,10 @@ function detail(o,r){
   const additional=r.possible_pct==null?0:Math.max(0,r.possible_pct-r.current_pct);
   const notices=[...r.issues,...r.notices],q=r.innovation;
   if(r.unmatchedOwners.length)notices.unshift(ownerWarning(r.unmatchedOwners));
-  const quotaText=q?(q.onlyUniversal||!q.limit?'Инновационные ФГК исключены':'Инновационные ФГК · лимит '+q.limit+' на станцию · назначено '+q.occupied+' · остаток до подбора '+q.remaining):'';
+  const quotaText=q?(q.onlyUniversal||!q.limit?'Инновационные ФГК исключены':'Инновационные ФГК · лимит '+q.limit+' на станцию · назначено '+q.occupied+' · доступно по лимиту для наряда '+q.remaining):'';
   const capText=r.ownerCaps?.length&&r.state!=='complete'?'Подбор / лимит   '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
   const meta=[o.order,o.railway,o.load_date,o.owners_raw,o.note].filter(Boolean);
   const checks='<p class="conditions">'+meta.map(esc).join(' · ')+'</p>'+
-    (r.waiting?'<p class="limit">'+esc([r.waiting.queue,r.waiting.destination,r.waiting.request?'№ '+r.waiting.request:'','собрано '+r.waiting.assigned+' из '+r.waiting.quantity].filter(Boolean).join(' · '))+'. Подбор откроется после подтверждения сборки предыдущих очередей.</p>':'')+
     [capText,quotaText].filter(Boolean).map(x=>'<p class="limit">'+esc(x)+'</p>').join('')+
     (notices.length?'<div class="warnings">'+notices.map(i=>'<span>'+esc(i)+'</span>').join('')+
      (result.reviews.some(g=>g.options.some(x=>x.ids.includes(o.id)))?'<button class="subtle to-review" type="button">Сверить группы</button>':'')+'</div>':'')+
@@ -303,7 +301,7 @@ function detail(o,r){
     '<span>Дефицит <b class="'+(r.deficit>0?'deficit':'')+'">'+(r.deficit??'—')+'</b></span>'+
     '<div class="progress" role="img" aria-label="Собрано '+esc(pct(r.current_pct))+', возможно '+esc(pct(r.possible_pct))+'"><i style="width:'+r.current_pct+'%"></i><i style="width:'+additional+'%"></i></div>'+
     '<b>'+pct(r.possible_pct)+'</b></div>'+checks+
-    (parts?'<div class="paths">'+parts+'</div>':r.state==='short'?'<p class="conditions">Нет подходящих порожних вагонов</p>':'')+'</section>';
+    (parts?'<div class="paths">'+parts+'</div>':r.state==='short'?'<p class="conditions">Нет свободных подходящих вагонов</p>':'')+'</section>';
 }
 function renderReviews() {
   if(!planStarted||!result){

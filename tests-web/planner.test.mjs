@@ -179,7 +179,8 @@ test('explicit station permission is an exception to the general universal-only 
   assert.deepEqual(r.map(x=>x.innovation.limit),[1,0,0]);
   assert.deepEqual(r[0].wagons.map(w=>w.number),['00000001','00000003','00000004']);
   assert.equal(r[0].available,3);
-  assert.equal(r[1].available,2);assert.equal(r[2].available,2);
+  assert.deepEqual(plan(os,ws,[],{notes}).rows.map(x=>x.available),[3,2,2]);
+  assert.deepEqual(r.map(x=>x.available),[3,0,0]);
 });
 test('only universal destination or order overrides positive allowance; missing rule is zero',()=>{
   const os=[order('a',3,[fgk],'Тобольск'),{...order('b',3,[fgk],'Пункт Б'),note:'Только универсальные'},order('c',3,[fgk],'Иное')],ws=[wagon(1,innov,100),wagon(2,fgk,10)];
@@ -369,47 +370,89 @@ const timed=(id,n,note,owner='А')=>({...order(id,n,[owner]),note});
 const schedule=(orders,stamp,selected=orders.map(o=>o.id),ws=[wagon(1,'А',30)])=>
   makePlan({orders,dates:['18.12.2026']},{wagons:ws,stamp},selected).rows;
 
-test('a complete proposal never opens subsequent queues, including single selection',()=>{
-  const os=[timed('c',36,'III ОЧЕРЕДЬ'),timed('a',9,'I ОЧЕРЕДЬ'),timed('b',11,'II ОЧЕРЕДЬ')];
-  const ws=Array.from({length:60},(_,k)=>wagon(k+1,'А',k+1));
-  for(const selection of [[],['b'],['c'],['a','b','c']]){
-    const r=plan(os,ws,selection).rows;
-    assert.deepEqual(r.map(x=>x.proposed),[0,9,0]);
-    assert.deepEqual(r.map(x=>x.state),['waiting','possible','waiting']);
-    assert.equal(r[0].waiting.queue,'I очередь');
-    assert.equal(r[2].waiting.quantity,9);
-    assert.equal(r[2].possible_pct,null);
-    assert.deepEqual(r[2].matching,[]);
-    assert.deepEqual(r[2].wagons,[]);
-  }
+const queues=()=>[timed('a',9,'I ОЧЕРЕДЬ'),timed('b',11,'II ОЧЕРЕДЬ'),timed('c',36,'III ОЧЕРЕДЬ')];
+const fleet=n=>Array.from({length:n},(_,i)=>wagon(i+1,'А',i+1));
+
+test('two selected queues can fill at once, even in reverse click and row order',()=>{
+  const [a,b,c]=queues(),ws=fleet(20);
+  const rows=plan([c,b,a],ws,['b','a']).rows.reverse();
+  assert.deepEqual(rows.map(x=>x.proposed),[9,11,0]);
+  assert.deepEqual(rows.map(x=>x.available),[9,11,0]);
+  assert.deepEqual(rows.map(x=>x.state),['possible','possible','short']);
+  assert.deepEqual(rows.map(x=>x.assigned),[0,0,0]);
+  assert.equal(rows[0].wagons.at(-1).hours,12);
+  assert.equal(rows[1].wagons[0].hours,11);
+  assert.equal(new Set(rows.flatMap(r=>r.matching.map(w=>w.number))).size,20);
 });
-test('partial actual group and one extra proposed wagon do not unlock the next queue',()=>{
+test('selection reduces shared availability, percentages and deficit, clearing restores the pool',()=>{
+  const os=queues(),ws=fleet(15);
+  const run=ids=>plan(os,ws,ids).rows;
+  assert.deepEqual(run([]).map(x=>x.available),[15,15,15]);
+  const first=run(['a']);
+  assert.deepEqual(first.map(x=>x.available),[15,6,6]);
+  assert.deepEqual([first[1].possible_pct,first[1].deficit,first[1].state],[54.5,5,'partial']);
+  const both=run(['b','a']);
+  assert.deepEqual(both.map(x=>x.proposed),[9,6,0]);
+  assert.deepEqual(both.map(x=>x.available),[9,6,0]);
+  assert.deepEqual(both[1].matching.map(w=>w.hours),[6,5,4,3,2,1]);
+  assert.deepEqual(run(['b']).map(x=>x.available),[4,15,4]);
+  assert.deepEqual(run([]).map(x=>x.available),[15,15,15]);
+});
+test('a later queue can be selected on its own and unselected orders do not reserve wagons',()=>{
+  const os=queues(),ws=fleet(15);
+  const only=plan(os,ws,['c']).rows;
+  assert.deepEqual(only.map(r=>r.wagons.length),[0,0,15]);
+  assert.deepEqual(only.map(r=>r.available),[0,0,15]);
+  assert.deepEqual(plan(os,ws,['c','a']).rows.map(r=>r.proposed),[9,0,6]);
+  assert.deepEqual(plan(os,fleet(25),['c','a','b']).rows.map(r=>r.proposed),[9,11,5]);
+});
+test('only missing numbers count and archiving immediately releases the reservation',()=>{
   const a={...timed('a',2,'1-я очередь'),destination:'Пункт Б'},b=timed('b',1,'Очередь № 2');
   const ws=[wagon(1,'А',100,'Пункт Б','Щ5/20'),wagon(2,'А',90),wagon(3,'А',70)];
   const r=plan([a,b],ws,['a','b']).rows;
-  assert.equal(r[0].assigned,1);assert.equal(r[1].waiting.assigned,1);
-  assert.equal(r[0].proposed,1);assert.equal(r[1].proposed,0);
-  assert.equal(plan([a,b],ws,['b'],{completed:['a']}).rows[0].proposed,1);
-  const updated=plan([a,b],[...ws,wagon(4,'А',80,'Пункт Б','Щ5/20')],['b']).rows;
-  assert.equal(updated[0].state,'complete');assert.equal(updated[1].proposed,1);
+  assert.equal(r[0].assigned,1);assert.deepEqual(r.map(x=>x.proposed),[1,1]);
+  assert.equal(r[1].wagons[0].hours,70);
+  assert.equal(plan([a,b],ws,['b'],{completed:['a']}).rows[0].available,2);
+  const updated=plan([a,b],[...ws,wagon(4,'А',80,'Пункт Б','Щ5/20')],['a','b']).rows;
+  assert.equal(updated[0].state,'complete');assert.equal(updated[1].available,2);
 });
-test('when two queues match the same group, only its confirmed owner row unlocks the next',()=>{
+test('uncertain directed groups still need review, confirmed groups free up queue capacity',()=>{
   const os=[timed('a',1,'I очередь'),timed('b',1,'II очередь'),timed('c',1,'III очередь')];
   const ws=[wagon(1,'А',60,'Пункт А(1)','Щ5/20'),wagon(2,'А',90)];
   assert.equal(plan(os,ws,['b']).rows[1].proposed,0);
   const r=plan(os,ws,['a','b','c'],{mappings:{[groupId(ws[0])]:'a'}}).rows;
-  assert.deepEqual(r.map(x=>x.state),['complete','possible','waiting']);
-  assert.equal(r[2].waiting.queue,'II очередь');
+  assert.deepEqual(r.map(x=>x.state),['complete','possible','short']);
 });
-test('queues respect aliases without holding other owners, wagon types or unnumbered orders',()=>{
-  const os=[timed('a',2,'I очередь','ТЛ РУС'),timed('b',1,'II очередь','ТранЛогРУС'),timed('c',1,'II очередь','Б'),timed('d',1,'','ТЛ РУС'),{...timed('e',1,'II очередь','ТЛ РУС'),kind:'КР'}];
-  const r=plan(os,[wagon(1,'ТЛ РУС',80),wagon(2,'Б',100)],['b','c']).rows;
-  assert.deepEqual(r.map(x=>!!x.waiting),[false,true,false,false,false]);
-  assert.deepEqual(r.map(x=>x.proposed),[1,0,1,1,0]);
+test('only overlapping wagon numbers are deducted, including aliases and non-queue orders',()=>{
+  const os=[timed('a',1,'I очередь','ТЛ РУС'),timed('b',1,'II очередь','ТранЛогРУС'),timed('c',1,'II очередь','Б'),order('d',3,['Б','ТЛ РУС']),{...timed('e',1,'II очередь','ТЛ РУС'),kind:'КР'}];
+  const ws=[wagon(1,'ТЛ РУС',80),wagon(2,'Б',100),{...wagon(3,'ТЛ РУС',20),kind:'КР'}];
+  assert.deepEqual(plan(os,ws,['a']).rows.map(r=>r.available),[1,0,1,1,1]);
+  assert.deepEqual(plan(os,ws,['d']).rows.map(r=>r.available),[0,0,0,2,1]);
 });
-test('a strict date cannot bypass the queue',()=>{
-  const r=schedule([timed('a',1,'I очередь'),timed('b',1,'II очередь, строго 19/12')],'19.12.2026',['b']);
-  assert.equal(r[1].dateStatus,'last');assert.equal(r[1].state,'waiting');
+test('strict date inside a later queue does not bypass earlier selected queues',()=>{
+  const os=[timed('a',1,'I очередь'),timed('b',1,'II очередь, строго 19/12')];
+  const r=schedule(os,'19.12.2026',['b']);
+  assert.equal(r[1].dateStatus,'last');assert.equal(r[1].proposed,1);
+  assert.deepEqual(schedule(os,'19.12.2026',['b','a']).map(x=>x.proposed),[1,0]);
+});
+test('station allowance spent on a selected row reduces even non-selected previews',()=>{
+  const os=[order('a',1,[fgk],'Тобольск'),order('b',4,[fgk],'Тобольск'),order('c',3,[fgk],'Сургут')];
+  const ws=[wagon(1,innov,90),wagon(2,innov,80),wagon(3,fgk,70)];
+  const notes=[quota('Тобольск',1),quota('Сургут',1)];
+  const r=plan(os,ws,['a'],{notes}).rows;
+  assert.deepEqual(r.map(x=>x.available),[2,1,2]);
+  assert.deepEqual(r.map(x=>x.innovation.remaining),[1,0,1]);
+  assert.equal(r[1].possible_pct,25);
+  assert.deepEqual(plan(os,ws,[],{notes}).rows.map(x=>x.available),[2,2,2]);
+});
+test('review does not reserve anything, and refreshed stock replaces old picks',()=>{
+  const os=queues();
+  const held=plan(os,fleet(10),['a'],{holds:['a']});
+  assert.equal(held.rows[1].available,10);
+  const before=plan(os,fleet(10),['a']);
+  const after=plan(os,fleet(13),['a'],{previous:before});
+  assert.equal(before.rows[1].available,1);assert.equal(after.rows[1].available,4);
+  assert.deepEqual(after.rows[0].wagons.map(w=>w.hours),[13,12,11,10,9,8,7,6,5]);
 });
 test('inclusive strict dates use the PDF stamp, only a warning outside the range',()=>{
   const os=[timed('a',1,'СТРОГО 18-19.12'),timed('b',1,'I очередь')];

@@ -35,8 +35,8 @@ export function innovationLimits(dispatch,orders){
 }
 function quotaOf(o,quotas){return onlyUniversal(o.note)?0:(quotas.get(quotaStation(o.destination))??0);}
 const ownerCap=(o,k)=>o.pickCaps?o.pickCaps.get(k)??0:Infinity;
-function capped(o,ws,quotas,need=Infinity){
-  const out=[],used=new Map();let left=quotaOf(o,quotas);
+function capped(o,ws,left,need=Infinity){
+  const out=[],used=new Map();
   for(const w of ws){
     if(out.length>=need)break;
     const k=ownerKey(w.owner),n=used.get(k)??0;
@@ -116,7 +116,7 @@ function dinic(g,s,t,limit){
  * Group wagons by their compatibility signatures; feasibility is integral max-flow.
  * Exhaustive branch-and-bound is bounded. Never claim an unproved optimum. */
 function completeSubset(orders, candidates, remaining, quotas){
-  const sorted=orders.filter(o=>capped(o,candidates.get(o.id),quotas).length>=remaining.get(o.id)).sort((a,b)=>remaining.get(a.id)-remaining.get(b.id)||candidates.get(a.id).length-candidates.get(b.id).length||a.id.localeCompare(b.id));
+  const sorted=orders.filter(o=>capped(o,candidates.get(o.id),quotaOf(o,quotas)).length>=remaining.get(o.id)).sort((a,b)=>remaining.get(a.id)-remaining.get(b.id)||candidates.get(a.id).length-candidates.get(b.id).length||a.id.localeCompare(b.id));
   const indices=new Map();
   sorted.forEach((o,j)=>{for(const w of candidates.get(o.id)){if(!indices.has(w.number))indices.set(w.number,{indices:[],innov:innovativeOwner(w.owner),owner:ownerKey(w.owner)});indices.get(w.number).indices.push(j);}});
   const buckets=new Map();
@@ -171,7 +171,7 @@ function completeSubset(orders, candidates, remaining, quotas){
 /** Max cardinality min-cost matching. Costs reward the proven complete subset,
  * then near-completion and longest waiting time. Residual edges resolve overlaps. */
 function allocateTier(orders,candidates,remaining,complete,quotas){
-  if(orders.length===1){const o=orders[0];return new Map([[o.id,capped(o,candidates.get(o.id),quotas,remaining.get(o.id))]]);}
+  if(orders.length===1){const o=orders[0];return new Map([[o.id,capped(o,candidates.get(o.id),quotaOf(o,quotas),remaining.get(o.id))]]);}
   const wagonMap=new Map();for(const o of orders)for(const w of candidates.get(o.id))wagonMap.set(w.number,w);
   const ws=[...wagonMap.values()].sort(older),n=ws.length,m=orders.length;
   const output=new Map(orders.map(o=>[o.id,[]]));if(!n)return output;
@@ -428,13 +428,12 @@ function dateStatus(timing,day){
   return day<start?'early':day>end?'late':day===end?'last':'active';
 }
 
-// A proposal never opens the next queue. Only confirmed group assignments
-// and the operator's completed list count, even when all rows are selected.
-function waitingFor(o,pending){
-  if(!o.timing.queue)return null;
-  const first=pending.find(p=>p.timing.queue<o.timing.queue&&key(p.kind)===key(o.kind)&&
-    [...o.ownerKeys].some(k=>p.ownerKeys.has(k)));
-  return first||null;
+// A strict date can raise priority within a queue, never jump an earlier one.
+function pickPriority(o){
+  const queue=o.timing.queue||(o.priority>0&&o.priority<4?o.priority:0);
+  const urgent=o.dateStatus==='last'||o.dateStatus==='active';
+  if(!queue)return urgent?0:200;
+  return queue*2-(urgent?1:0);
 }
 
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={}){
@@ -444,8 +443,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     const o={...raw,reviewedOwners:Object.hasOwn(reviewed,raw.id),ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean)),ownerLimits:ownerLimits(raw.owners_raw,raw.quantity)};
     o.timing=raw.timing??orderTiming(raw);
     o.dateStatus=dateStatus(o.timing,day);
-    o.priority=o.timing.queue||(raw.priority>0&&raw.priority<4?raw.priority:100);
-    if(o.dateStatus==='last'||o.dateStatus==='active')o.priority-=1000;
+    o.priority=pickPriority(o);
     if(o.ownerLimits?.mode==='unresolved'){
       push(issues,o.id,'Не удалось однозначно прочитать количества по собственникам. Проверьте исходную разнарядку.');o.pickCaps=new Map();
     }else if(o.ownerLimits){
@@ -483,33 +481,48 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     if(o.ownerLimits.mode==='additional'&&get(assigned,o.id).length<o.ownerLimits.prepared)
       push(notices,o.id,'В отчёте собрано меньше первоначально оборудованного объёма. Подбор ограничен указанными количествами.');
   }
-  const pending=active.filter(o=>o.timing.queue&&remaining.get(o.id)).sort((a,b)=>a.timing.queue-b.timing.queue);
   for(const o of active){
     if(!remaining.get(o.id))continue;
     const label=o.timing.strictLabel;
     if(o.dateStatus==='early')push(notices,o.id,label+'. По дате PDF срок ещё не наступил. Подбор доступен заранее.');
     if(o.dateStatus==='late')push(notices,o.id,label+'. По дате PDF срок прошёл. Подбор остаётся доступным.');
     if(o.dateStatus==='unknown')push(notices,o.id,'Не удалось проверить строгую дату. Сверьте примечание и дату PDF. Подбор остаётся доступным.');
-    const first=waitingFor(o,pending);
-    if(first)o.waiting={queue:first.timing.queueLabel,destination:matchedDestination(first,resolved),
-      request:first.request,assigned:get(assigned,first.id).length,quantity:first.quantity};
   }
-  const candidates=new Map(active.map(o=>[o.id,remaining.get(o.id)&&!o.waiting?report.wagons.filter(w=>ownerCap(o,ownerKey(w.owner))>0&&available(w,o,dispatch.outstay_allowed,quotaOf(o,quotas))).sort(older):[]]));
-  const selectedOrders=active.filter(o=>selectedSet.has(o.id)&&!o.waiting&&!get(issues,o.id).length&&remaining.get(o.id));
+  const candidates=new Map(active.map(o=>[o.id,remaining.get(o.id)?report.wagons.filter(w=>ownerCap(o,ownerKey(w.owner))>0&&available(w,o,dispatch.outstay_allowed,quotaOf(o,quotas))).sort(older):[]]));
+  const selectedOrders=active.filter(o=>selectedSet.has(o.id)&&!get(issues,o.id).length&&remaining.get(o.id));
   const allocation=optimal(selectedOrders,candidates,remaining,quotas);
-  const rows=active.map(o=>{
-    const id=o.id,actual=get(assigned,id).length,c=candidates.get(id),problem=get(issues,id),selected=selectedSet.has(id);
-    const individuallyAvailable=capped(o,c,quotas);
-    const proposed=o.waiting?[]:selected?get(allocation,id):!problem.length?individuallyAvailable.slice(0,remaining.get(id)):[];
-    const possible=actual+proposed.length;
+  // The optimizer always sees the full snapshot. Rebuild the remaining pool
+  // from its final allocation so deselection and PDF refresh release picks.
+  const pickedBy=new Map(),stationPicks=new Map(),ownPicks=new Map();
+  for(const o of selectedOrders){
     const d=quotaStation(o.destination);
-    const innovation=o.ownerKeys.has(fgk)?{limit:limits.get(d)??0,occupied:occupied.get(d)??0,remaining:quotaOf(o,quotas),onlyUniversal:onlyUniversal(o.note)}:null;
+    let count=0;
+    for(const w of get(allocation,o.id)){
+      pickedBy.set(w.number,o.id);
+      if(innovativeOwner(w.owner))count++;
+    }
+    ownPicks.set(o.id,count);
+    stationPicks.set(d,(stationPicks.get(d)??0)+count);
+  }
+  const rows=active.map(o=>{
+    const id=o.id,actual=get(assigned,id).length,problem=get(issues,id),selected=selectedSet.has(id);
+    const d=quotaStation(o.destination);
+    // Keep this row's own picks, excluding both numbers and station allowance
+    // consumed by other rows, even for an unselected order's preview.
+    const otherInnov=(stationPicks.get(d)??0)-(ownPicks.get(id)??0);
+    const allowance=Math.max(0,quotaOf(o,quotas)-otherInnov);
+    const c=candidates.get(id).filter(w=>(!pickedBy.has(w.number)||pickedBy.get(w.number)===id)
+      &&(allowance>0||!innovativeOwner(w.owner)));
+    const pool=capped(o,c,allowance);
+    const proposed=selected?get(allocation,id):!problem.length?pool.slice(0,remaining.get(id)):[];
+    const possible=actual+proposed.length;
+    const innovation=o.ownerKeys.has(fgk)?{limit:limits.get(d)??0,occupied:occupied.get(d)??0,remaining:allowance,onlyUniversal:onlyUniversal(o.note)}:null;
     if(innovation&&(innovation.occupied>innovation.limit||innovation.onlyUniversal&&get(assigned,id).some(w=>innovativeOwner(w.owner))))push(notices,id,'В отчёте уже есть инновационные вагоны сверх разрешения. Проверьте оборудованные группы.');
     const ownerCaps=o.ownerLimits?.entries?.map(e=>({label:e.label,limit:ownerCap(o,e.key),picked:proposed.filter(w=>ownerKey(w.owner)===e.key).length}))??null;
     const unmatchedOwners=unmatchedLabels(reviewed[id]??o.owners,reportOwners);
-    return {id,dateStatus:o.dateStatus,waiting:o.waiting??null,unmatchedOwners,assigned:actual,available:individuallyAvailable.length,proposed:proposed.length,innovation,ownerCaps,current_pct:Math.round(1000*actual/o.quantity)/10,
-      possible_pct:problem.length||o.waiting?null:Math.round(1000*possible/o.quantity)/10,deficit:problem.length||o.waiting?null:Math.max(0,o.quantity-possible),
-      state:problem.length?'review':o.waiting?'waiting':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
+    return {id,dateStatus:o.dateStatus,unmatchedOwners,assigned:actual,available:pool.length,proposed:proposed.length,innovation,ownerCaps,current_pct:Math.round(1000*actual/o.quantity)/10,
+      possible_pct:problem.length?null:Math.round(1000*possible/o.quantity)/10,deficit:problem.length?null:Math.max(0,o.quantity-possible),
+      state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
       issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],wagons:selected?proposed:[],matching:selected?c:[]};
   });
   return {rows,reviews,resolved,matches,members,report_count:report.wagons.length,empty_count:report.wagons.filter(w=>key(w.cargo)==='порож'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length,
