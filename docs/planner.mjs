@@ -98,43 +98,137 @@ export function optimal(orders,candidates,remaining){
   return out;
 }
 
-export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[]){
+// Only genuinely identical dispatch rows are interchangeable. Keep the
+// original row IDs, even when the choices are presented as one variant.
+function orderFamily(o){
+  if(!o.request)return o.id;
+  return JSON.stringify([...Object.keys(o).filter(k=>k!=='id'&&k!=='ownerKeys').sort().map(k=>[k,o[k]]),['ownerKeys',[...o.ownerKeys].sort()]]);
+}
+export function reportGroupMembers(report){
+  const members={};
+  for(const w of report.wagons)if(w.direction&&!['порож','отстой'].includes(key(w.cargo))&&key(w.state)==='исправный'){
+    const id=groupId(w);(members[id]??=[]).push(w.number);
+  }
+  return members;
+}
+export function sameGroup(previous,current,id){
+  const old=previous?.[id],now=current?.[id];
+  if(!old?.length||!now?.length)return false;
+  const nums=new Set(now);return old.some(n=>nums.has(n));
+}
+function matchGroups(orders,report,mappings,issues,notices,removed,previous){
+  const assigned=new Map(),groups=new Map(),contexts=[],matches={},members=reportGroupMembers(report);
+  const families=new Map(orders.map(o=>[o.id,orderFamily(o)]));
+  const initialIssues=new Set(orders.filter(o=>get(issues,o.id).length).map(o=>o.id));
+  const byId=new Map(orders.map(o=>[o.id,o]));
+  for(const w of report.wagons)if(Object.hasOwn(members,groupId(w))&&w.direction&&!['порож','отстой'].includes(key(w.cargo))&&key(w.state)==='исправный')push(groups,groupId(w),w);
+  for(const [id,ws] of groups){
+    const [dest,frac,kind]=JSON.parse(id);
+    const candidates=orders.filter(o=>directionKey(o.destination)===directionKey(dest)&&fractionKey(o.fraction)===frac&&key(o.kind)===kind);
+    if(!candidates.length)continue;
+    const comp=new Map(candidates.map(o=>[o.id,ws.filter(w=>compatible(o,w))]));
+    let plausible=candidates.filter(o=>comp.get(o.id).length||o.complex);
+    if(!plausible.length)plausible=candidates;
+    if(plausible.every(o=>removed.has(o.id)))continue;
+    contexts.push({id,ws,plausible,comp,chosen:'',manual:false,reason:''});
+  }
+  // Stable order within equivalent choices; explicit selections always reserve
+  // capacity before automatic matching, regardless of report row order.
+  contexts.sort((a,b)=>a.id.localeCompare(b.id,'ru',{numeric:true}));
+  const before=(o,c)=>removed.has(o.id)?0:get(assigned,o.id).length-(c.chosen===o.id?c.comp.get(o.id).length:0);
+  const capacity=(o,c)=>o.quantity-before(o,c);
+  const eligible=(o,c)=>c.comp.get(o.id).length;
+  const fits=(o,c)=>eligible(o,c)>0&&eligible(o,c)<=capacity(o,c);
+  function variants(c){
+    const buckets=new Map();
+    for(const o of c.plausible){
+      const signature=JSON.stringify([families.get(o.id),removed.has(o.id),initialIssues.has(o.id)]);
+      push(buckets,signature,o);
+    }
+    return [...buckets.values()].map(all=>{
+      const free=all.filter(o=>fits(o,c));
+      if(!free.length)return null;
+      const o=free.find(x=>x.id===c.chosen)||free.find(x=>before(x,c)===0)||free.slice().sort((a,b)=>before(b,c)-before(a,c))[0];
+      return {id:o.id,ids:free.map(x=>x.id),count:free.length,total:all.length,freeCount:free.filter(x=>before(x,c)===0).length,
+        eligible:eligible(o,c),before:before(o,c),quantity:o.quantity,completed:removed.has(o.id),needsReview:initialIssues.has(o.id)};
+    }).filter(Boolean).sort((a,b)=>Number(a.completed)-Number(b.completed)||Number(b.before+b.eligible===b.quantity)-Number(a.before+a.eligible===a.quantity)||b.eligible-a.eligible);
+  }
+  function assign(c,o,manual=false){
+    if(!o||!c.plausible.includes(o)||!fits(o,c))return false;
+    c.chosen=o.id;c.manual=manual;matches[c.id]=o.id;
+    if(!removed.has(o.id)){
+      const allowed=c.comp.get(o.id);
+      assigned.set(o.id,get(assigned,o.id).concat(allowed));
+      if(allowed.length!==c.ws.length)push(notices,o.id,'Часть сопоставленной группы не соответствует собственникам; не зачтена.');
+    }
+    return true;
+  }
+  for(const c of contexts){
+    if(!Object.hasOwn(mappings,c.id))continue;
+    const chosen=mappings[c.id];
+    if(chosen==='__ignore__'){c.chosen=chosen;c.manual=true;matches[c.id]=chosen;continue;}
+    if(!assign(c,byId.get(chosen),true))c.reason='Прежнее сопоставление не подходит по собственникам или оставшемуся объёму. Выберите заново.';
+  }
+  // Preserve a previously established automatic assignment if some of the
+  // same wagons remain in the group. Reused numbering alone is not evidence.
+  for(const c of contexts){
+    if(c.chosen||c.reason||!sameGroup(previous?.members,members,c.id))continue;
+    const o=byId.get(previous?.matches?.[c.id]);
+    if(o&&c.plausible.includes(o)&&eligible(o,c)===c.ws.length&&(!get(issues,o.id).length||removed.has(o.id)))assign(c,o);
+  }
+  let progress=true;
+  while(progress){
+    progress=false;
+    for(const c of contexts){
+      if(c.chosen||c.reason)continue;
+      const options=variants(c);
+      if(options.length!==1)continue;
+      const v=options[0],o=byId.get(v.id);
+      // Different request numbers, completed orders, uncertain owner lists,
+      // and partial owner matches must never be treated as interchangeable.
+      if(v.completed||v.needsReview||v.eligible!==c.ws.length)continue;
+      if(c.plausible.some(x=>x.complex&&get(issues,x.id).length&&capacity(x,c)>0))continue;
+      // Separate indexed groups go into unused identical rows if available.
+      // If every identical row has a partial group, let the user decide
+      // whether a new indexed group belongs to one of them.
+      if(v.total>1&&!v.freeCount)continue;
+      const competitors=contexts.filter(other=>{
+        if(other.chosen||other.reason)return false;
+        const vs=variants(other);
+        return vs.length===1&&!vs[0].completed&&!vs[0].needsReview&&families.get(vs[0].id)===families.get(v.id)&&vs[0].eligible===other.ws.length;
+      });
+      if(v.total>1?competitors.length>v.freeCount:competitors.reduce((n,x)=>n+x.ws.length,0)>capacity(o,c))continue;
+      if(assign(c,o))progress=true;
+    }
+  }
+  // Pending groups block rows to which they can still belong. An unmatched
+  // group with no valid variant may be a data inconsistency, not evidence that
+  // those orders are empty. Fully filled rows stay excluded.
+  for(const c of contexts)if(!c.chosen){
+    const noVariant=variants(c).length===0;
+    for(const o of c.plausible)if(!removed.has(o.id)&&(fits(o,c)||((o.complex||noVariant)&&capacity(o,c)>0)))push(issues,o.id,'Требуется сопоставление группы с нарядом.');
+  }
+  const reviews=[],resolved=[];
+  for(const c of contexts){
+    const options=variants(c);
+    const record={id:c.id,direction:c.ws[0].direction,fraction:c.ws[0].cargo,count:c.ws.length,
+      owners:[...new Set(c.ws.map(w=>w.owner))].sort(),options,chosen:c.chosen,manual:c.manual,reason:c.reason,
+      choice:c.chosen&&c.chosen!=='__ignore__'?byId.get(c.chosen)?.id:''};
+    (c.chosen?resolved:reviews).push(record);
+  }
+  return {assigned,reviews,resolved,matches,members};
+}
+
+export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={}){
   const orders=[],issues=new Map(),notices=new Map(),fold=new Set(holds),selectedSet=new Set(selected),removed=new Set(completed);
   for(const raw of dispatch.orders){
-    const o={...raw,ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean))};
+    const o={...raw,reviewedOwners:Object.hasOwn(reviewed,raw.id),ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean))};
     if(!o.ownerKeys.size)push(issues,o.id,'Не заданы допустимые собственники.');
     if(o.complex&&!Object.hasOwn(reviewed,o.id))push(issues,o.id,'Сверьте составное поле собственников и индивидуальные ограничения.');
     if(fold.has(o.id))push(issues,o.id,'Ранее собранная группа исчезла из отчёта. Проверьте, актуален ли наряд.');
     orders.push(o);
   }
-  const byId=new Map(orders.map(o=>[o.id,o])),groups=new Map(),assigned=new Map(),reviews=[];
-  for(const w of report.wagons)if(w.direction&&!['порож','отстой'].includes(key(w.cargo))&&key(w.state)==='исправный')push(groups,groupId(w),w);
-  for(const [gid,ws] of groups){
-    const [dest,frac,kind]=JSON.parse(gid);
-    const options=orders.filter(o=>directionKey(o.destination)===directionKey(dest)&&fractionKey(o.fraction)===frac&&key(o.kind)===kind);
-    if(!options.length)continue;
-    const comp=new Map(options.map(o=>[o.id,ws.filter(w=>compatible(o,w))]));
-    let plausible=options.filter(o=>comp.get(o.id).length||o.complex);if(!plausible.length)plausible=options;
-    const ids=plausible.map(o=>o.id);
-    // Keep completed orders as matching context so a remaining loaded group
-    // is not silently attributed to another order with the same destination.
-    // Groups that can belong only to completed orders need no further review.
-    if(ids.every(id=>removed.has(id)))continue;
-    let chosen=mappings[gid];
-    const review=()=>reviews.push({id:gid,direction:ws[0].direction,fraction:ws[0].cargo,count:ws.length,owners:[...new Set(ws.map(w=>w.owner))].sort(),options:plausible.map(o=>({id:o.id,eligible:comp.get(o.id).length,quantity:o.quantity,completed:removed.has(o.id)})),chosen:ids.includes(chosen)||chosen==='__ignore__'?chosen:''});
-    if(chosen==='__ignore__'){review();continue;}
-    const auto=ids.length===1&&comp.get(ids[0]).length===ws.length&&ws.length<=plausible[0].quantity&&!get(issues,ids[0]).length;
-    if(!ids.includes(chosen)&&auto)chosen=ids[0];
-    if(ids.includes(chosen)&&removed.has(chosen)){review();continue;}
-    if(ids.includes(chosen)){
-      const allowed=comp.get(chosen),old=get(assigned,chosen);
-      if(allowed.length&&old.length+allowed.length<=byId.get(chosen).quantity){
-        assigned.set(chosen,old.concat(allowed));
-        if(allowed.length!==ws.length)push(notices,chosen,'Часть сопоставленной группы не соответствует собственникам; не зачтена.');
-      }else push(issues,chosen,'Группа не соответствует собственникам или превышает объём наряда.');
-    }else for(const id of ids)if(!removed.has(id))push(issues,id,'Требуется сопоставление группы с нарядом.');
-    if(!auto||Object.hasOwn(mappings,gid))review();
-  }
+  const {assigned,reviews,resolved,matches,members}=matchGroups(orders,report,mappings,issues,notices,removed,previous);
   const active=orders.filter(o=>!removed.has(o.id));
   const remaining=new Map(active.map(o=>[o.id,Math.max(0,o.quantity-get(assigned,o.id).length)]));
   const candidates=new Map(active.map(o=>[o.id,report.wagons.filter(w=>available(w,o,dispatch.outstay_allowed)).sort(older)]));
@@ -149,6 +243,6 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
       state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
       issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],wagons:selected?proposed:[],matching:selected?c:[]};
   });
-  return {rows,reviews,report_count:report.wagons.length,empty_count:report.wagons.filter(w=>key(w.cargo)==='порож'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length,
+  return {rows,reviews,resolved,matches,members,report_count:report.wagons.length,empty_count:report.wagons.filter(w=>key(w.cargo)==='порож'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length,
     outstay_count:report.wagons.filter(w=>key(w.cargo)==='отстой'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length};
 }

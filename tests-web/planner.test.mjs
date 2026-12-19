@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {makePlan,groupId} from '../docs/planner.mjs';
+import {makePlan,groupId,sameGroup} from '../docs/planner.mjs';
 import {fractionKey,ownerParts,readOrders} from '../docs/importers.mjs';
 import sax from '../docs/vendor/sax.js';
 
 const order=(id,quantity,owners,destination='Пункт А',fraction='5-20',priority=4)=>({id,quantity,owners,destination,fraction,priority,kind:'ПВ',complex:false});
 const wagon=(n,owner,hours,direction='',cargo='ПОРОЖ',state='Исправный',path='1')=>({number:String(n).padStart(8,'0'),owner,hours,direction,cargo,state,path,station:'Станция',kind:'ПВ'});
-const plan=(orders,wagons,selected,opts={})=>makePlan({orders,outstay_allowed:!!opts.outstay},{wagons},selected,opts.mappings||{},opts.reviewed||{},opts.holds||[],opts.completed||[]);
+const plan=(orders,wagons,selected,opts={})=>makePlan({orders,outstay_allowed:!!opts.outstay},{wagons},selected,opts.mappings||{},opts.reviewed||{},opts.holds||[],opts.completed||[],opts.previous||{});
 
 test('strict owner, oldest and serviceable empty wagons only',()=>{
   const r=plan([order('a',2,['А'])],[wagon(1,'А',10),wagon(2,'А',50),wagon(3,'А',100),wagon(4,'Б',2000),wagon(5,'А',3000,'','ПОРОЖ','Брак'),wagon(6,'А',4000,'Пункт А')],['a']).rows[0];
@@ -65,6 +65,75 @@ test('groups belonging only to completed orders do not need review',()=>{
   const os=[order('a',1,['А']),order('b',1,['Б'],'Пункт Б')],ws=[wagon(1,'А',10,'Пункт А(1)','Щ5/20'),wagon(2,'Б',20)];
   const r=plan(os,ws,['b'],{completed:['a']});
   assert.equal(r.reviews.length,0);assert.equal(r.rows[0].proposed,1);
+});
+const twin=(id,quantity=2,request='12345678',extra={})=>({...order(id,quantity,['А']),request,order:'Наряд',...extra});
+const assignedWagon=(n,i)=>wagon(n,'А',10,'Пункт А('+i+')','Щ5/20');
+test('identical orders get separate loaded groups automatically',()=>{
+  const os=[twin('a'),twin('b'),twin('c')],ws=[assignedWagon(1,1),assignedWagon(2,1),assignedWagon(3,2),assignedWagon(4,2)];
+  const r=plan(os,ws,os.map(o=>o.id));
+  assert.equal(r.reviews.length,0);
+  assert.deepEqual(r.rows.map(x=>x.assigned),[2,2,0]);
+  assert.equal(new Set(Object.values(r.matches)).size,2);
+});
+test('repeated rows collapse into one choice; different requests still need confirmation',()=>{
+  const os=[twin('a'),twin('b'),twin('c',2,'87654321')],ws=[assignedWagon(1,1),assignedWagon(2,1),assignedWagon(3,2),assignedWagon(4,2)];
+  const r=plan(os,ws,[]);
+  assert.equal(r.reviews.length,2);
+  assert.deepEqual(r.reviews[0].options.map(x=>x.count).sort(),[1,2]);
+  const first=plan(os,ws,[],{mappings:{[groupId(ws[0])]:'a'}});
+  assert.deepEqual(first.rows.map(x=>x.assigned),[2,0,0]);
+  assert.ok(first.reviews[0].options.every(x=>!x.ids.includes('a')));
+  const second=plan(os,ws,[],{mappings:{[groupId(ws[0])]:'c'}});
+  assert.deepEqual(second.rows.map(x=>x.assigned),[2,0,2]);
+  assert.equal(second.reviews.length,0);
+});
+test('same request but different order terms are not collapsed',()=>{
+  const os=[twin('a',2,'12345678',{note:'Согласовать'}),twin('b',2,'12345678',{note:'Обычный'})],ws=[assignedWagon(1,1),assignedWagon(2,1)];
+  const r=plan(os,ws,[]);
+  assert.equal(r.reviews.length,1);
+  assert.equal(r.reviews[0].options.length,2);
+});
+test('completed identical rows remain separate from active choices',()=>{
+  const os=[twin('a'),twin('b'),twin('c')],ws=[assignedWagon(1,1),assignedWagon(2,1)];
+  const r=plan(os,ws,[],{completed:['a']});
+  assert.equal(r.reviews.length,1);
+  assert.deepEqual(r.reviews[0].options.map(x=>[x.completed,x.count]),[[false,2],[true,1]]);
+});
+test('manual choices reserve capacity before automatic matching',()=>{
+  const os=[twin('a'),twin('b')],ws=[assignedWagon(1,1),assignedWagon(2,1),assignedWagon(3,2),assignedWagon(4,2)];
+  const r=plan(os,ws,[],{mappings:{[groupId(ws[2])]:'a'}});
+  assert.equal(r.matches[groupId(ws[2])],'a');assert.equal(r.matches[groupId(ws[0])],'b');
+  assert.equal(r.reviews.length,0);
+});
+test('competing groups exceeding capacity are not automatically attributed',()=>{
+  const os=[twin('a')],ws=[assignedWagon(1,1),assignedWagon(2,1),assignedWagon(3,2),assignedWagon(4,2)];
+  const r=plan(os,ws,[]);
+  assert.equal(r.reviews.length,2);assert.equal(r.rows[0].assigned,0);
+  const confirmed=plan(os,ws,[],{mappings:{[groupId(ws[0])]:'a'}});
+  assert.equal(confirmed.rows[0].state,'complete');
+  assert.equal(confirmed.reviews[0].options.length,0);
+});
+test('same-family partial groups occupy separate unused rows',()=>{
+  const os=[twin('a'),twin('b')],ws=[assignedWagon(1,1),assignedWagon(2,2)];
+  const r=plan(os,ws,[]);
+  assert.deepEqual(r.rows.map(x=>x.assigned),[1,1]);
+});
+test('a mixed-owner group is never attributed automatically',()=>{
+  const os=[twin('a')],ws=[assignedWagon(1,1),wagon(2,'Б',10,'Пункт А(1)','Щ5/20')];
+  const r=plan(os,ws,[]);
+  assert.equal(r.reviews.length,1);assert.equal(r.rows[0].assigned,0);
+  assert.equal(r.reviews[0].options[0].eligible,1);
+  const confirmed=plan(os,ws,[],{mappings:{[groupId(ws[0])]:'a'}});
+  assert.equal(confirmed.rows[0].assigned,1);assert.equal(confirmed.rows[0].notices.length,1);
+});
+test('same group retains row on PDF refresh, but reused group number alone proves nothing',()=>{
+  const os=[twin('a'),twin('b')],ws=[assignedWagon(1,1),assignedWagon(2,1),assignedWagon(3,2),assignedWagon(4,2)];
+  const r=plan(os,ws,[]);
+  const next=plan(os,ws.slice(2),[],{previous:r});
+  assert.equal(next.matches[groupId(ws[2])],'b');assert.deepEqual(next.rows.map(x=>x.assigned),[0,2]);
+  const replaced=plan(os,[assignedWagon(9,2),assignedWagon(10,2)],[],{previous:r});
+  assert.equal(sameGroup(r.members,replaced.members,groupId(ws[2])),false);
+  assert.equal(replaced.matches[groupId(ws[2])],'a');
 });
 test('normalization',()=>{
   assert.equal(fractionKey('Щ5/20'),fractionKey('5–20'));

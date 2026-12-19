@@ -1,6 +1,6 @@
 import * as pdf from './vendor/pdf.mjs';
 import {readOrders, readWagons} from './importers.mjs';
-import {makePlan} from './planner.mjs';
+import {makePlan,reportGroupMembers,sameGroup} from './planner.mjs';
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -62,6 +62,11 @@ async function importFile(kind, file) {
       selected.clear(); mappings={}; reviewed={}; holds.clear();
       saveCompleted();
     } else {
+      if(report){
+        const members=reportGroupMembers(data);
+        const oldMembers=previous?.members||reportGroupMembers(report);
+        for(const id of Object.keys(mappings))if(!sameGroup(oldMembers,members,id))delete mappings[id];
+      }
       report=data;
       if(readyDispatch&&dispatch===readyDispatch&&!selected.size)planStarted=true;
     }
@@ -84,10 +89,10 @@ async function recalc(previous=null) {
   }
   $('workspace').setAttribute('aria-busy','true');
   try {
-    const payload={dispatch, report, selected:[...selected], mappings, reviewed, holds:[...holds], completed:[...completed]};
+    const payload={dispatch, report, selected:[...selected], mappings, reviewed, holds:[...holds], completed:[...completed], previous:result};
     await new Promise(resolve=>setTimeout(resolve,0));
     if(seq!==revision)return;
-    const next=makePlan(payload.dispatch,payload.report,payload.selected,payload.mappings,payload.reviewed,payload.holds,payload.completed);
+    const next=makePlan(payload.dispatch,payload.report,payload.selected,payload.mappings,payload.reviewed,payload.holds,payload.completed,payload.previous);
     if (seq!==revision) return;
     if (previous) {
       const completed=new Set(previous.rows.filter(r=>r.state==='complete').map(r=>r.id));
@@ -198,11 +203,32 @@ function detail(o,r) {
     '</article>';
 }
 function renderReviews() {
-  if (!planStarted||!result?.reviews.length) {$('reviewArea').innerHTML='';return;}
-  $('reviewArea').innerHTML='<details class="review-box" '+(result.reviews.some(g=>!g.chosen)?'open':'')+'><summary>Сопоставление групп с нарядами</summary><p class="mini muted">У групп с одинаковым направлением и фракцией нет номера заявки в PDF. Выберите строку разнарядки. Учитываются только вагоны допустимых собственников.</p>'+
-    result.reviews.map(g=>'<div class="review-row"><span><strong>'+esc(g.direction)+' · '+esc(g.fraction)+' · '+g.count+' ваг.</strong><small class="sub">'+esc(g.owners.join(', '))+'</small></span><select data-group="'+esc(g.id)+'" aria-label="Сопоставить группу '+esc(g.direction)+'"><option value="">Не сопоставлено</option><option value="__ignore__" '+(mappings[g.id]==='__ignore__'?'selected':'')+'>Не относится к разнарядке</option>'+
-      g.options.map(x=>{const o=dispatch.orders.find(o=>o.id===x.id);return '<option value="'+esc(x.id)+'" '+(g.chosen===x.id?'selected':'')+' '+(!x.completed&&x.eligible>x.quantity?'disabled':'')+'>'+esc((x.completed?'Выполнена (не учитывать) · ':'')+o.request+' · '+o.order+' · строка '+o.id.split(':').pop()+' ('+x.eligible+'/'+x.quantity+')')+'</option>';}).join('')+
-      '</select></div>').join('')+'</details>';
+  if(!planStarted||!result){$('reviewArea').innerHTML='';return;}
+  const keepOpen=$('matchedGroups')?.open;
+  const renderGroup=g=>{
+    const chosen=dispatch.orders.find(o=>o.id===g.chosen);
+    const activeChoices=g.options.filter(x=>!x.completed), exact=activeChoices.filter(x=>x.eligible===g.count&&x.before+x.eligible===x.quantity);
+    const title=g.chosen==='__ignore__'?'Не относится к разнарядке':chosen?(completed.has(chosen.id)?'Ранее убранный наряд':('Заявка '+chosen.request+(g.manual?' · вручную':' · автоматически'))):'Требуется выбор';
+    const choices=g.options.map(x=>{
+      const o=dispatch.orders.find(o=>o.id===x.id),current=x.ids.includes(g.chosen);
+      const match=x.eligible===g.count&&x.before+x.eligible===x.quantity;
+      const remaining=x.total>1?x.count+' из '+x.total+' нарядов доступно · по '+x.quantity+' ваг.':x.quantity+' ваг. · строка '+o.id.split(':').pop();
+      const label=x.completed?'Ранее убран · не учитывать':current?'Сопоставлено':match?'После сопоставления: '+(x.before+x.eligible)+' / '+x.quantity+' · полностью':'После сопоставления: '+(x.before+x.eligible)+' / '+x.quantity;
+      return '<button type="button" class="match-option'+(current?' current':'')+(x.completed?' muted-option':'')+'" data-group="'+esc(g.id)+'" data-order="'+esc(x.id)+'" aria-pressed="'+current+'">'+
+        '<span class="option-top"><strong>Заявка '+esc(o.request)+'</strong><span class="match-badge '+(match&&!x.completed?'good':'')+'">'+esc(current?'Выбрано':x.completed?'Убран':match&&exact.length===1?'Полная комплектация':match?'Подходит по объёму':x.eligible<g.count?'Часть группы':'Частично')+'</span></span>'+
+        '<span class="option-sub">'+esc(o.order)+' · '+esc(remaining)+'</span><span class="option-sub">'+esc(o.owners_raw)+'</span>'+
+        '<span class="option-result">'+esc(label)+'</span>'+
+        (x.eligible<g.count?'<span class="option-warning">Подходят '+x.eligible+' из '+g.count+' вагонов группы</span>':'')+
+        (x.needsReview&&!x.completed?'<span class="option-warning">Требуется дополнительная сверка наряда</span>':'')+'</button>';
+    }).join('');
+    return '<article class="match-group"><div class="match-heading"><div><strong>'+esc(g.direction)+' · '+esc(g.fraction)+' · '+g.count+' ваг.</strong><small class="sub">'+esc(g.owners.join(', '))+'</small></div><span class="'+(g.chosen?'matched-label':'muted')+'">'+esc(title)+'</span></div>'+
+      (g.reason?'<p class="mini option-warning">'+esc(g.reason)+'</p>':'')+
+      '<div class="match-options">'+(choices||'<p class="mini muted">Нет свободного наряда подходящего объёма и собственников. Проверьте уже сопоставленные группы.</p>')+'</div>'+
+      '<div class="match-actions"><button type="button" class="secondary" data-group="'+esc(g.id)+'" data-order="__ignore__" '+(g.chosen==='__ignore__'?'disabled':'')+'>Не относится к разнарядке</button>'+
+      (g.chosen?'<button type="button" class="secondary" data-group="'+esc(g.id)+'" data-order="">Сбросить сопоставление</button>':'')+'</div></article>';
+  };
+  $('reviewArea').innerHTML=(result.reviews.length?'<details class="review-box" open><summary>Сопоставление групп · требуют проверки: '+result.reviews.length+'</summary><p class="mini muted">Выберите наряд для каждой группы. Одинаковые строки объединены в один вариант; заполненные наряды не предлагаются.</p>'+result.reviews.map(renderGroup).join('')+'</details>':'')+
+    (result.resolved.length?'<details id="matchedGroups" class="review-box" '+(keepOpen?'open':'')+'><summary>Сопоставленные группы ('+result.resolved.length+')</summary>'+result.resolved.map(renderGroup).join('')+'</details>':'');
 }
 $('ordersInput').addEventListener('change',e=>importFile('orders',e.target.files[0]));
 $('reportInput').addEventListener('change',e=>importFile('wagons',e.target.files[0]));
@@ -213,7 +239,22 @@ $('selectAll').addEventListener('change',e=>{selected=new Set(e.target.checked?a
 $('clear').addEventListener('click',()=>{selected.clear();renderSelection();recalc();});
 $('removeCompleted').addEventListener('click',archiveSelected);
 $('startCalculation').addEventListener('click',()=>{if(!dispatch||!report||planStarted||selected.size)return;planStarted=true;recalc();});
-$('reviewArea').addEventListener('change',e=>{if(e.target.matches('[data-group]')) {const id=e.target.dataset.group;if(e.target.value)mappings[id]=e.target.value;else delete mappings[id];recalc();}});
+$('reviewArea').addEventListener('click',e=>{
+  const button=e.target.closest('button[data-group][data-order]');
+  if(!button||button.disabled||!result)return;
+  const {group:id,order}=button.dataset;
+  const g=[...result.reviews,...result.resolved].find(x=>x.id===id);
+  if(!g)return;
+  if(!order){delete mappings[id];delete result.matches[id];}
+  else if(order==='__ignore__')mappings[id]=order;
+  else{
+    const choice=g.options.find(x=>x.id===order);
+    if(!choice)return;
+    if(!choice.completed&&choice.eligible<g.count&&!window.confirm('Подходят только '+choice.eligible+' из '+g.count+' вагонов группы. Остальные не будут зачтены. Сопоставить?'))return;
+    mappings[id]=order;
+  }
+  recalc();
+});
 $('details').addEventListener('click',e=>{
   if(e.target.matches('.confirmOwners')) {
     const id=e.target.dataset.id, input=[...document.querySelectorAll('.ownerInput')].find(x=>x.dataset.id===id);
