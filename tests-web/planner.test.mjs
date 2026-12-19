@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {makePlan,groupId,sameGroup} from '../docs/planner.mjs';
+import {makePlan,groupId,sameGroup,formatGroupDirection,matchedDestination} from '../docs/planner.mjs';
 import {fractionKey,ownerParts,readOrders} from '../docs/importers.mjs';
 import sax from '../docs/vendor/sax.js';
 
@@ -134,6 +134,19 @@ test('same group retains row on PDF refresh, but reused group number alone prove
   const replaced=plan(os,[assignedWagon(9,2),assignedWagon(10,2)],[],{previous:r});
   assert.equal(sameGroup(r.members,replaced.members,groupId(ws[2])),false);
   assert.equal(replaced.matches[groupId(ws[2])],'a');
+});
+test('confirmed report group index is displayed without modifying the source order',()=>{
+  const o=twin('a',2,'12345678',{destination:'ТОБОЛЬСК'});
+  const ws=[wagon(1,'А',10,'ТОБОЛЬСК(1)','Щ5/20'),wagon(2,'А',10,'ТОБОЛЬСК(1)','Щ5/20')];
+  assert.equal(matchedDestination(o,[]),'ТОБОЛЬСК');
+  const r=plan([o],ws,[]);
+  assert.equal(matchedDestination(o,r.resolved),'ТОБОЛЬСК 1');
+  assert.equal(o.destination,'ТОБОЛЬСК');
+  const ignored=plan([o],ws,[],{mappings:{[groupId(ws[0])]:'__ignore__'}});
+  assert.equal(matchedDestination(o,ignored.resolved),'ТОБОЛЬСК');
+  assert.equal(formatGroupDirection('ТОБОЛЬСК ( 3 )'),'ТОБОЛЬСК 3');
+  assert.equal(matchedDestination(o,[{chosen:'a',direction:'ТОБОЛЬСК(2)'},{chosen:'a',direction:'ТОБОЛЬСК(1)'},{chosen:'b',direction:'ТОБОЛЬСК(7)'}]),'ТОБОЛЬСК 1, 2');
+  assert.equal(matchedDestination(o,[{chosen:'a',direction:'ТОБОЛЬСК'},{chosen:'a',direction:'ТОБОЛЬСК(1)'}]),'ТОБОЛЬСК / ТОБОЛЬСК 1');
 });
 test('normalization',()=>{
   assert.equal(fractionKey('Щ5/20'),fractionKey('5–20'));

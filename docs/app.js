@@ -1,6 +1,6 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders, readWagons} from './importers.mjs';
-import {makePlan,reportGroupMembers,sameGroup} from './planner.mjs?v=20261219-match2';
+import {readOrders, readWagons,ownerKey} from './importers.mjs';
+import {makePlan,reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './planner.mjs?v=20261219-match3';
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -168,7 +168,7 @@ function render() {
     return '<tr class="'+(r?.state||'')+(selected.has(o.id)?' selected':'')+'" data-id="'+esc(o.id)+'">'+
       '<td class="check"><input aria-label="Выбрать наряд '+esc(o.order)+'" type="checkbox" data-id="'+esc(o.id)+'" '+(selected.has(o.id)?'checked':'')+'></td>'+
       '<td>'+esc(o.request)+'<span class="sub">'+esc(o.order)+'</span></td>'+
-      '<td class="destination">'+esc(o.destination)+'<span class="sub">'+esc(o.railway)+(o.load_date?' · '+esc(o.load_date):'')+'</span></td>'+
+      '<td class="destination">'+esc(calculated?matchedDestination(o,result.resolved):o.destination)+'<span class="sub">'+esc(o.railway)+(o.load_date?' · '+esc(o.load_date):'')+'</span></td>'+
       '<td>'+esc(o.fraction)+'</td><td class="owners" title="'+esc(o.owners_raw)+'">'+esc(o.owners_raw)+'</td>'+
       '<td class="numeric">'+o.quantity+'</td>'+
       (r?'<td class="numeric">'+r.assigned+'</td><td class="numeric">'+r.available+'</td><td><span class="state">'+esc(pct(r.possible_pct))+' · '+stateLabels[r.state]+'</span></td>':'')+'</tr>';
@@ -192,7 +192,7 @@ function detail(o,r) {
     ws.map(w=>'<tr><td>'+esc(w.number)+'</td><td>'+esc(w.owner)+'</td><td>'+w.hours+'</td><td>'+esc(w.cargo)+'</td><td>'+(picked.has(w.number)?'✓':'—')+'</td></tr>').join('')+
     '</tbody></table></details>').join('');
   const additional=r.possible_pct==null?0:Math.max(0,r.possible_pct-r.current_pct);
-  return '<article class="detail-card"><div class="detail-head"><div><h3>'+esc(o.destination)+' · '+esc(o.fraction)+'</h3><p>Заявка '+esc(o.request)+' · '+esc(o.order)+' · '+esc(o.owners_raw)+'</p></div><span class="'+r.state+'"><span class="state">'+stateLabels[r.state]+'</span></span></div>'+
+  return '<article class="detail-card"><div class="detail-head"><div><h3>'+esc(matchedDestination(o,result.resolved))+' · '+esc(o.fraction)+'</h3><p>Заявка '+esc(o.request)+' · '+esc(o.order)+' · '+esc(o.owners_raw)+'</p></div><span class="'+r.state+'"><span class="state">'+stateLabels[r.state]+'</span></span></div>'+
     (o.note?'<p class="mini">'+esc(o.note)+'</p>':'')+
     '<div class="detail-numbers"><div><small>Собрано</small><b>'+r.assigned+' / '+o.quantity+'</b><small>'+pct(r.current_pct)+'</small></div><div><small>В подборке</small><b>'+r.proposed+'</b></div><div><small>Возможная комплектация</small><b>'+pct(r.possible_pct)+'</b></div><div class="deficit"><small>Дефицит</small><b>'+(r.deficit??'—')+'</b></div></div>'+
     '<div class="progress" aria-label="Текущая и возможная комплектация"><span class="done" style="width:'+r.current_pct+'%"></span><span class="planned" style="width:'+additional+'%"></span></div>'+
@@ -206,36 +206,36 @@ function renderReviews() {
   if(!planStarted||!result){$('reviewArea').innerHTML='';return;}
   const keepOpen=$('matchedGroups')?.open;
   const renderGroup=g=>{
-    const chosen=dispatch.orders.find(o=>o.id===g.chosen);
-    const activeChoices=g.options.filter(x=>!x.completed), exact=activeChoices.filter(x=>x.eligible===g.count&&x.before+x.eligible===x.quantity);
-    const title=g.chosen==='__ignore__'?'Не относится к разнарядке':chosen?(completed.has(chosen.id)?'Ранее убранный наряд':('Заявка '+chosen.request+(g.manual?' · вручную':' · автоматически'))):'Требуется выбор';
+    const groupName=formatGroupDirection(g.direction);
+    const groupOwners=new Set(g.owners.map(ownerKey));
     const choices=g.options.map(x=>{
       const o=dispatch.orders.find(o=>o.id===x.id),current=x.ids.includes(g.chosen);
-      const match=x.eligible===g.count&&x.before+x.eligible===x.quantity;
-      const remaining=x.total>1?'Нарядов по '+x.quantity+' ваг.: '+x.count+' из '+x.total+' доступно':x.quantity+' ваг.';
-      // Row coordinates are internal identifiers, not a way for the operator
-      // to distinguish orders. Show the real terms where they differ.
-      const peers=g.options.map(v=>dispatch.orders.find(p=>p.id===v.id)).filter(p=>p&&p.id!==o.id&&p.request===o.request);
-      const terms=[['load_date','Погрузка'],['valid_until','Действует до'],['consignee','Грузополучатель'],['shipment','Отправка'],['note','Примечание'],['section','Раздел']]
-        .filter(([key])=>o[key]&&peers.some(p=>String(p[key]??'')!==String(o[key])))
-        .map(([key,title])=>title+': '+o[key]);
-      const label=x.completed?'Ранее убран · не учитывать':current?'Сопоставлено · '+(x.before+x.eligible)+' / '+x.quantity+' ваг.':'Собрано '+x.before+' / '+x.quantity+' → будет '+(x.before+x.eligible)+' / '+x.quantity;
-      return '<button type="button" class="match-option'+(current?' current':'')+(x.completed?' muted-option':'')+'" data-group="'+esc(g.id)+'" data-order="'+esc(x.id)+'" aria-pressed="'+current+'">'+
-        '<span class="option-top"><strong>Заявка '+esc(o.request)+'</strong><span class="match-badge '+(match&&!x.completed?'good':'')+'">'+esc(current?'Выбрано':x.completed?'Убран':match&&exact.length===1?'Полная комплектация':match?'Подходит по объёму':x.eligible<g.count?'Часть группы':'Частично')+'</span></span>'+
-        '<span class="option-sub">'+esc(o.order)+' · '+esc(remaining)+'</span><span class="option-sub">'+esc(o.owners_raw)+'</span>'+
-        terms.map(t=>'<span class="option-sub">'+esc(t)+'</span>').join('')+
-        '<span class="option-result">'+esc(label)+'</span>'+
-        (x.eligible<g.count?'<span class="option-warning">Подходят '+x.eligible+' из '+g.count+' вагонов группы</span>':'')+
-        (x.needsReview&&!x.completed?'<span class="option-warning">Требуется дополнительная сверка наряда</span>':'')+'</button>';
+      const otherOrders=g.options.map(v=>dispatch.orders.find(p=>p.id===v.id)).filter(p=>p&&p.id!==o.id&&p.request===o.request);
+      const ownerNames=reviewed[o.id]||o.owners;
+      const owners=new Set(ownerNames.map(ownerKey));
+      const showOwners=owners.size!==groupOwners.size||[...owners].some(k=>!groupOwners.has(k));
+      const terms=[['load_date','Погрузка'],['valid_until','До'],['consignee','Получатель'],['shipment','Отправка'],['note','Условие'],['section','Раздел']]
+        .filter(([k])=>o[k]&&otherOrders.some(p=>String(p[k]??'')!==String(o[k])))
+        .map(([k,label])=>label+': '+o[k]);
+      const label=[
+        '№ '+o.request,
+        otherOrders.some(p=>p.order!==o.order)?o.order:'',
+        x.completed?x.quantity+' ваг. · убран':(current?'собрано ':'будет ')+(x.before+x.eligible)+'/'+x.quantity,
+        x.total>1&&!current?'нарядов '+x.count+'/'+x.total:'',
+        showOwners?ownerNames.join(', '):'',
+        !x.completed&&x.eligible<g.count?'подходят '+x.eligible+'/'+g.count:'',
+        !x.completed&&x.needsReview?'нужна сверка':'',
+        ...terms,
+      ].filter(Boolean).join(' · ');
+      return '<option value="'+esc(x.id)+'" '+(current?'selected':'')+' title="'+esc(label)+'">'+esc(label)+'</option>';
     }).join('');
-    return '<article class="match-group"><div class="match-heading"><div><strong>'+esc(g.direction)+' · '+esc(g.fraction)+' · '+g.count+' ваг.</strong><small class="sub">'+esc(g.owners.join(', '))+'</small></div><span class="'+(g.chosen?'matched-label':'muted')+'">'+esc(title)+'</span></div>'+
-      (g.reason?'<p class="mini option-warning">'+esc(g.reason)+'</p>':'')+
-      '<div class="match-options">'+(choices||'<p class="mini muted">Нет свободного наряда подходящего объёма и собственников. Проверьте уже сопоставленные группы.</p>')+'</div>'+
-      '<div class="match-actions"><button type="button" class="secondary" data-group="'+esc(g.id)+'" data-order="__ignore__" '+(g.chosen==='__ignore__'?'disabled':'')+'>Не относится к разнарядке</button>'+
-      (g.chosen?'<button type="button" class="secondary" data-group="'+esc(g.id)+'" data-order="">Сбросить сопоставление</button>':'')+'</div></article>';
+    return '<div class="match-row"><div class="match-group-info"><strong>'+esc(groupName)+' · '+esc(g.fraction)+' · '+g.count+' ваг.</strong><span class="sub">'+esc(g.owners.join(', '))+'</span></div>'+
+      '<div class="match-choice"><select class="match-select" data-group="'+esc(g.id)+'" aria-label="Выбрать наряд для '+esc(groupName)+'"><option value="" '+(!g.chosen?'selected':'')+'>'+(choices?'Выберите наряд':'Нет подходящего наряда')+'</option>'+choices+
+      '<option value="__ignore__" '+(g.chosen==='__ignore__'?'selected':'')+'>Не относится к разнарядке</option></select>'+
+      (g.reason?'<span class="match-warning">'+esc(g.reason)+'</span>':'')+'</div></div>';
   };
-  $('reviewArea').innerHTML=(result.reviews.length?'<details class="review-box" open><summary>Сопоставление групп · требуют проверки: '+result.reviews.length+'</summary><p class="mini muted">Выберите наряд для каждой группы. Одинаковые строки объединены в один вариант; заполненные наряды не предлагаются.</p>'+result.reviews.map(renderGroup).join('')+'</details>':'')+
-    (result.resolved.length?'<details id="matchedGroups" class="review-box" '+(keepOpen?'open':'')+'><summary>Сопоставленные группы ('+result.resolved.length+')</summary>'+result.resolved.map(renderGroup).join('')+'</details>':'');
+  $('reviewArea').innerHTML=(result.reviews.length?'<details class="review-box compact-review" open><summary>Сверка групп ('+result.reviews.length+')</summary><div class="match-list">'+result.reviews.map(renderGroup).join('')+'</div></details>':'')+
+    (result.resolved.length?'<details id="matchedGroups" class="review-box compact-review" '+(keepOpen?'open':'')+'><summary>Сопоставленные группы ('+result.resolved.length+')</summary><div class="match-list">'+result.resolved.map(renderGroup).join('')+'</div></details>':'');
 }
 $('ordersInput').addEventListener('change',e=>importFile('orders',e.target.files[0]));
 $('reportInput').addEventListener('change',e=>importFile('wagons',e.target.files[0]));
@@ -246,18 +246,18 @@ $('selectAll').addEventListener('change',e=>{selected=new Set(e.target.checked?a
 $('clear').addEventListener('click',()=>{selected.clear();renderSelection();recalc();});
 $('removeCompleted').addEventListener('click',archiveSelected);
 $('startCalculation').addEventListener('click',()=>{if(!dispatch||!report||planStarted||selected.size)return;planStarted=true;recalc();});
-$('reviewArea').addEventListener('click',e=>{
-  const button=e.target.closest('button[data-group][data-order]');
-  if(!button||button.disabled||!result)return;
-  const {group:id,order}=button.dataset;
+$('reviewArea').addEventListener('change',e=>{
+  const select=e.target;
+  if(!select.matches('select[data-group]')||!result)return;
+  const id=select.dataset.group,order=select.value;
   const g=[...result.reviews,...result.resolved].find(x=>x.id===id);
   if(!g)return;
   if(!order){delete mappings[id];delete result.matches[id];}
   else if(order==='__ignore__')mappings[id]=order;
   else{
     const choice=g.options.find(x=>x.id===order);
-    if(!choice)return;
-    if(!choice.completed&&choice.eligible<g.count&&!window.confirm('Подходят только '+choice.eligible+' из '+g.count+' вагонов группы. Остальные не будут зачтены. Сопоставить?'))return;
+    if(!choice){renderReviews();return;}
+    if(!choice.completed&&choice.eligible<g.count&&!window.confirm('Подходят только '+choice.eligible+' из '+g.count+' вагонов группы. Остальные не будут зачтены. Сопоставить?')){renderReviews();return;}
     mappings[id]=order;
   }
   recalc();

@@ -7,6 +7,22 @@ function available(w,o,outstay){
   return compatible(o,w)&&key(w.state)==='исправный'&&(key(w.cargo)==='порож'||(outstay&&key(w.cargo)==='отстой'))&&!w.direction&&!key(w.path).includes('тим');
 }
 export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);
+const numberedDirection=/(?:\s*\(\s*(\d+)\s*\))\s*$/u;
+export function formatGroupDirection(name){
+  return String(name??'').trim().replace(numberedDirection,' $1');
+}
+// The report's physical group labels are presentation only. The original
+// destination and row ID remain unchanged for subsequent matching.
+export function matchedDestination(order,resolved=[]){
+  const names=[...new Set(resolved.filter(g=>g.chosen===order.id&&g.direction).map(g=>g.direction))]
+    .sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
+  if(!names.length)return order.destination;
+  if(names.length===1)return formatGroupDirection(names[0]);
+  const indices=names.map(n=>n.match(numberedDirection)?.[1]);
+  if(indices.every(Boolean)&&names.every(n=>directionKey(n)===directionKey(names[0])))
+    return names[0].replace(numberedDirection,'').trim()+' '+indices.join(', ');
+  return names.map(formatGroupDirection).join(' / ');
+}
 function graph(n){return Array.from({length:n},()=>[]);}
 function edge(g,u,v,cap,cost=0){const e={to:v,rev:g[v].length,cap,cost,original:cap};g[u].push(e);g[v].push({to:u,rev:g[u].length-1,cap:0,cost:-cost,original:0});return e;}
 function dinic(g,s,t,limit){
