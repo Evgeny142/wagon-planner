@@ -6,7 +6,7 @@ import sax from '../docs/vendor/sax.js';
 
 const order=(id,quantity,owners,destination='Пункт А',fraction='5-20',priority=4)=>({id,quantity,owners,destination,fraction,priority,kind:'ПВ',complex:false});
 const wagon=(n,owner,hours,direction='',cargo='ПОРОЖ',state='Исправный',path='1')=>({number:String(n).padStart(8,'0'),owner,hours,direction,cargo,state,path,station:'Станция',kind:'ПВ'});
-const plan=(orders,wagons,selected,opts={})=>makePlan({orders,outstay_allowed:!!opts.outstay},{wagons},selected,opts.mappings||{},opts.reviewed||{},opts.holds||[]);
+const plan=(orders,wagons,selected,opts={})=>makePlan({orders,outstay_allowed:!!opts.outstay},{wagons},selected,opts.mappings||{},opts.reviewed||{},opts.holds||[],opts.completed||[]);
 
 test('strict owner, oldest and serviceable empty wagons only',()=>{
   const r=plan([order('a',2,['А'])],[wagon(1,'А',10),wagon(2,'А',50),wagon(3,'А',100),wagon(4,'Б',2000),wagon(5,'А',3000,'','ПОРОЖ','Брак'),wagon(6,'А',4000,'Пункт А')],['a']).rows[0];
@@ -42,6 +42,29 @@ test('explicit priority tier',()=>{
 test('completed group disappearance hold',()=>{
   const r=plan([order('a',1,['А'])],[wagon(1,'А',100)],['a'],{holds:['a']}).rows[0];
   assert.equal(r.state,'review');assert.equal(r.proposed,0);
+});
+test('completed orders are excluded from output and joint allocation even when selected',()=>{
+  const os=[order('a',1,['А']),order('b',2,['А'])],ws=[wagon(1,'А',30),wagon(2,'А',20)];
+  const r=plan(os,ws,['a','b'],{completed:['a']});
+  assert.deepEqual(r.rows.map(x=>[x.id,x.proposed]),[['b',2]]);
+  assert.equal(plan(os,ws,['a','b'],{completed:['a','b']}).rows.length,0);
+  assert.equal(plan(os,ws,['a']).rows[0].proposed,1);
+});
+test('archived group cannot be automatically assigned to another similar order',()=>{
+  const os=[order('a',1,['А']),order('b',1,['А'])],ws=[wagon(1,'А',10,'Пункт А(1)','Щ5/20'),wagon(2,'А',30)];
+  const pending=plan(os,ws,['b'],{completed:['a']});
+  assert.equal(pending.rows[0].state,'review');
+  assert.equal(pending.rows[0].assigned,0);
+  assert.equal(pending.reviews[0].options.find(o=>o.id==='a').completed,true);
+  const r=plan(os,ws,['b'],{completed:['a'],mappings:{[groupId(ws[0])]:'a'}});
+  assert.equal(r.rows[0].assigned,0);assert.equal(r.rows[0].proposed,1);
+  const restored=plan(os,ws,['a','b'],{mappings:{[groupId(ws[0])]:'a'}});
+  assert.equal(restored.rows[0].state,'complete');
+});
+test('groups belonging only to completed orders do not need review',()=>{
+  const os=[order('a',1,['А']),order('b',1,['Б'],'Пункт Б')],ws=[wagon(1,'А',10,'Пункт А(1)','Щ5/20'),wagon(2,'Б',20)];
+  const r=plan(os,ws,['b'],{completed:['a']});
+  assert.equal(r.reviews.length,0);assert.equal(r.rows[0].proposed,1);
 });
 test('normalization',()=>{
   assert.equal(fractionKey('Щ5/20'),fractionKey('5–20'));

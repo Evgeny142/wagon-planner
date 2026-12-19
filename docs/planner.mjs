@@ -98,8 +98,8 @@ export function optimal(orders,candidates,remaining){
   return out;
 }
 
-export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[]){
-  const orders=[],issues=new Map(),notices=new Map(),fold=new Set(holds),selectedSet=new Set(selected);
+export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[]){
+  const orders=[],issues=new Map(),notices=new Map(),fold=new Set(holds),selectedSet=new Set(selected),removed=new Set(completed);
   for(const raw of dispatch.orders){
     const o={...raw,ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean))};
     if(!o.ownerKeys.size)push(issues,o.id,'Не заданы допустимые собственники.');
@@ -116,25 +116,31 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     const comp=new Map(options.map(o=>[o.id,ws.filter(w=>compatible(o,w))]));
     let plausible=options.filter(o=>comp.get(o.id).length||o.complex);if(!plausible.length)plausible=options;
     const ids=plausible.map(o=>o.id);
+    // Keep completed orders as matching context so a remaining loaded group
+    // is not silently attributed to another order with the same destination.
+    // Groups that can belong only to completed orders need no further review.
+    if(ids.every(id=>removed.has(id)))continue;
     let chosen=mappings[gid];
-    const review=()=>reviews.push({id:gid,direction:ws[0].direction,fraction:ws[0].cargo,count:ws.length,owners:[...new Set(ws.map(w=>w.owner))].sort(),options:plausible.map(o=>({id:o.id,eligible:comp.get(o.id).length,quantity:o.quantity})),chosen:ids.includes(chosen)||chosen==='__ignore__'?chosen:''});
+    const review=()=>reviews.push({id:gid,direction:ws[0].direction,fraction:ws[0].cargo,count:ws.length,owners:[...new Set(ws.map(w=>w.owner))].sort(),options:plausible.map(o=>({id:o.id,eligible:comp.get(o.id).length,quantity:o.quantity,completed:removed.has(o.id)})),chosen:ids.includes(chosen)||chosen==='__ignore__'?chosen:''});
     if(chosen==='__ignore__'){review();continue;}
     const auto=ids.length===1&&comp.get(ids[0]).length===ws.length&&ws.length<=plausible[0].quantity&&!get(issues,ids[0]).length;
     if(!ids.includes(chosen)&&auto)chosen=ids[0];
+    if(ids.includes(chosen)&&removed.has(chosen)){review();continue;}
     if(ids.includes(chosen)){
       const allowed=comp.get(chosen),old=get(assigned,chosen);
       if(allowed.length&&old.length+allowed.length<=byId.get(chosen).quantity){
         assigned.set(chosen,old.concat(allowed));
         if(allowed.length!==ws.length)push(notices,chosen,'Часть сопоставленной группы не соответствует собственникам; не зачтена.');
       }else push(issues,chosen,'Группа не соответствует собственникам или превышает объём наряда.');
-    }else for(const id of ids)push(issues,id,'Требуется сопоставление группы с нарядом.');
+    }else for(const id of ids)if(!removed.has(id))push(issues,id,'Требуется сопоставление группы с нарядом.');
     if(!auto||Object.hasOwn(mappings,gid))review();
   }
-  const remaining=new Map(orders.map(o=>[o.id,Math.max(0,o.quantity-get(assigned,o.id).length)]));
-  const candidates=new Map(orders.map(o=>[o.id,report.wagons.filter(w=>available(w,o,dispatch.outstay_allowed)).sort(older)]));
-  const selectedOrders=orders.filter(o=>selectedSet.has(o.id)&&!get(issues,o.id).length&&remaining.get(o.id));
+  const active=orders.filter(o=>!removed.has(o.id));
+  const remaining=new Map(active.map(o=>[o.id,Math.max(0,o.quantity-get(assigned,o.id).length)]));
+  const candidates=new Map(active.map(o=>[o.id,report.wagons.filter(w=>available(w,o,dispatch.outstay_allowed)).sort(older)]));
+  const selectedOrders=active.filter(o=>selectedSet.has(o.id)&&!get(issues,o.id).length&&remaining.get(o.id));
   const allocation=optimal(selectedOrders,candidates,remaining);
-  const rows=orders.map(o=>{
+  const rows=active.map(o=>{
     const id=o.id,actual=get(assigned,id).length,c=candidates.get(id),problem=get(issues,id),selected=selectedSet.has(id);
     const proposed=selected?get(allocation,id):!problem.length?c.slice(0,remaining.get(id)):[];
     const possible=actual+proposed.length;
