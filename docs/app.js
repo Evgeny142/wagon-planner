@@ -7,6 +7,7 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const pct = n => n == null ? '—' : new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1}).format(n)+'%';
 const stateLabels = {complete:'Собран',possible:'Можно собрать',partial:'Частично',short:'Нет подборки',review:'Сверить'};
 let dispatch=null, report=null, result=null, selected=new Set(), mappings={}, reviewed={}, holds=new Set(), completed=new Set(), dispatchFingerprint=null, revision=0;
+let planStarted=false;
 let files={orders:'',wagons:''};
 const completionKey='wagon-planner:completed:v1';
 const activeOrders=()=>dispatch?.orders.filter(o=>!completed.has(o.id))||[];
@@ -38,6 +39,9 @@ function notify(message, error=false) {
 }
 async function importFile(kind, file) {
   if (!file) return;
+  // Loading a PDF after a dispatch is ready is the user's normal signal to
+  // start. A preloaded PDF must never trigger the first calculation of a new dispatch.
+  const readyDispatch=kind==='wagons'&&dispatch&&!planStarted&&!selected.size?dispatch:null;
   const input=kind==='orders'?$('ordersInput'):$('reportInput');
   input.disabled=true;
   notify('Обрабатываю документ…');
@@ -53,10 +57,13 @@ async function importFile(kind, file) {
       completed=loadCompleted(data,fingerprint);
       dispatchFingerprint=fingerprint;
       dispatch=data;
+      planStarted=false;
+      result=null;
       selected.clear(); mappings={}; reviewed={}; holds.clear();
       saveCompleted();
     } else {
       report=data;
+      if(readyDispatch&&dispatch===readyDispatch&&!selected.size)planStarted=true;
     }
     files[kind]=file.name;
     $(kind==='orders'?'ordersFile':'reportFile').textContent=file.name;
@@ -67,8 +74,14 @@ async function importFile(kind, file) {
   } finally {input.disabled=false;input.value='';}
 }
 async function recalc(previous=null) {
-  if (!dispatch||!report) return;
   const seq=++revision;
+  if (!dispatch) return;
+  if(!planStarted||!report){
+    result=null;
+    $('workspace').setAttribute('aria-busy','false');
+    render();
+    return;
+  }
   $('workspace').setAttribute('aria-busy','true');
   try {
     const payload={dispatch, report, selected:[...selected], mappings, reviewed, holds:[...holds], completed:[...completed]};
@@ -89,7 +102,7 @@ async function recalc(previous=null) {
     result=next;
     render();
   } catch(e) {
-    if(seq===revision) { notify(e.message,true); $('workspace').hidden=true; $('empty').hidden=false; }
+    if(seq===revision) { planStarted=false;result=null;notify(e.message,true);render(); }
   } finally {if(seq===revision)$('workspace').setAttribute('aria-busy','false');}
 }
 function toggle(id, checked) {
@@ -100,21 +113,30 @@ function toggle(id, checked) {
 }
 function renderSelection() {
   const count=activeOrders().length;
-  $('selectionText').textContent=selected.size?'Выбрано нарядов: '+selected.size+' · расчёт без повторного использования вагонов':'Выберите один или несколько нарядов';
+  const calculated=planStarted&&!!result;
+  $('selectionText').textContent=selected.size?'Выбрано нарядов: '+selected.size+(calculated?' · расчёт без повторного использования вагонов':''):calculated?'Выберите наряды для подборки':'Активных нарядов: '+count;
   if(!count)$('selectionText').textContent='Нет активных заявок';
   $('clear').disabled=!selected.size;
+  $('removeCompleted').disabled=!selected.size;
+  $('startCalculation').hidden=planStarted||!report;
+  $('startCalculation').disabled=!!selected.size;
   $('selectAll').disabled=!count;
   $('selectAll').checked=count>0&&selected.size===count;
   $('selectAll').indeterminate=selected.size>0&&selected.size<count;
 }
-function setCompleted(id,value) {
-  const o=dispatch?.orders.find(x=>x.id===id);
-  if(!o||completed.has(id)===value)return;
-  if(value){
-    const r=result?.rows.find(x=>x.id===id);
-    if(r?.state!=='complete'&&!window.confirm('По текущему отчёту заявка '+o.request+' · '+o.destination+' не подтверждена как полностью собранная. Отметить её выполненной и убрать из разнарядки?'))return;
-    completed.add(id);selected.delete(id);
-  }else completed.delete(id);
+function archiveSelected() {
+  const orders=activeOrders().filter(o=>selected.has(o.id));
+  if(!orders.length)return;
+  if(planStarted&&orders.some(o=>result?.rows.find(x=>x.id===o.id)?.state!=='complete')&&
+      !window.confirm('Некоторые выбранные наряды не подтверждены отчётом как полностью собранные. Убрать выбранные наряды ('+orders.length+') как выполненные?'))return;
+  for(const o of orders)completed.add(o.id);
+  selected.clear();
+  saveCompleted();
+  renderSelection();
+  recalc();
+}
+function restoreOrder(id) {
+  if(!completed.delete(id))return;
   saveCompleted();
   renderSelection();
   recalc();
@@ -127,23 +149,27 @@ function renderCompleted() {
   $('completedRows').innerHTML=orders.map(o=>'<div class="completed-row"><div><strong>'+esc(o.request)+' · '+esc(o.destination)+' · '+esc(o.fraction)+'</strong><span class="sub">'+esc(o.order)+' · '+o.quantity+' ваг. · '+esc(o.owners_raw)+'</span></div><button type="button" class="secondary restore-order" data-id="'+esc(o.id)+'">Восстановить</button></div>').join('');
 }
 function render() {
+  const calculated=planStarted&&!!result;
   $('empty').hidden=true;$('workspace').hidden=false;
-  $('subtitle').textContent=[dispatch.dates.join(' · '),report.stamp].filter(Boolean).join(' · ');
-  $('metrics').innerHTML='<div class="metric"><b>'+result.report_count+'</b> вагонов в отчёте</div><div class="metric"><b>'+result.empty_count+'</b> порожних ПВ</div>';
+  $('subtitle').textContent=[dispatch.dates.join(' · '),report?.stamp].filter(Boolean).join(' · ');
+  $('metrics').innerHTML=calculated?'<div class="metric"><b>'+result.report_count+'</b> вагонов в отчёте</div><div class="metric"><b>'+result.empty_count+'</b> порожних ПВ</div>':'';
+  $('preparationHint').hidden=calculated;
+  $('preparationHint').textContent='Отметьте выполненные наряды и нажмите «Убрать выполненные». '+(report?'Когда список готов, нажмите «Рассчитать».':'Затем загрузите PDF-отчёт простоя.');
+  for(const id of ['assignedHead','availableHead','possibleHead'])$(id).hidden=!calculated;
+  $('orders').className=calculated?'':'preparation';
   $('notesArea').innerHTML=dispatch.notes.length?'<details class="note-box"><summary>Указания разнарядки ('+dispatch.notes.length+')</summary><ul>'+dispatch.notes.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul><p class="mini muted">Неоднозначные текстовые ограничения и согласования необходимо сверить вручную перед использованием плана.</p></details>':'';
   $('orderRows').innerHTML=activeOrders().map(o=>{
-    const r=result.rows.find(x=>x.id===o.id);
-    return '<tr class="'+r.state+(selected.has(o.id)?' selected':'')+'" data-id="'+esc(o.id)+'">'+
+    const r=calculated?result.rows.find(x=>x.id===o.id):null;
+    return '<tr class="'+(r?.state||'')+(selected.has(o.id)?' selected':'')+'" data-id="'+esc(o.id)+'">'+
       '<td class="check"><input aria-label="Выбрать наряд '+esc(o.order)+'" type="checkbox" data-id="'+esc(o.id)+'" '+(selected.has(o.id)?'checked':'')+'></td>'+
       '<td>'+esc(o.request)+'<span class="sub">'+esc(o.order)+'</span></td>'+
       '<td class="destination">'+esc(o.destination)+'<span class="sub">'+esc(o.railway)+(o.load_date?' · '+esc(o.load_date):'')+'</span></td>'+
       '<td>'+esc(o.fraction)+'</td><td class="owners" title="'+esc(o.owners_raw)+'">'+esc(o.owners_raw)+'</td>'+
-      '<td class="numeric">'+o.quantity+'</td><td class="numeric">'+r.assigned+'</td><td class="numeric">'+r.available+'</td>'+
-      '<td><span class="state">'+esc(pct(r.possible_pct))+' · '+stateLabels[r.state]+'</span></td>'+
-      '<td class="order-action"><button type="button" class="complete-order" title="Отметить выполненной и убрать из разнарядки" aria-label="Отметить выполненной заявку '+esc(o.request)+' · '+esc(o.order)+'" data-id="'+esc(o.id)+'">Выполнено</button></td></tr>';
-  }).join('')||'<tr class="no-orders"><td colspan="10">Все заявки убраны из рабочей разнарядки. При необходимости восстановите их ниже.</td></tr>';
+      '<td class="numeric">'+o.quantity+'</td>'+
+      (r?'<td class="numeric">'+r.assigned+'</td><td class="numeric">'+r.available+'</td><td><span class="state">'+esc(pct(r.possible_pct))+' · '+stateLabels[r.state]+'</span></td>':'')+'</tr>';
+  }).join('')||'<tr class="no-orders"><td colspan="'+(calculated?9:6)+'">Все заявки убраны из рабочей разнарядки. При необходимости восстановите их ниже.</td></tr>';
   renderSelection();
-  $('details').innerHTML=selected.size?activeOrders().filter(o=>selected.has(o.id)).map(o=>detail(o,result.rows.find(r=>r.id===o.id))).join(''):'';
+  $('details').innerHTML=calculated&&selected.size?activeOrders().filter(o=>selected.has(o.id)).map(o=>detail(o,result.rows.find(r=>r.id===o.id))).join(''):'';
   renderCompleted();
   renderReviews();
 }
@@ -172,7 +198,7 @@ function detail(o,r) {
     '</article>';
 }
 function renderReviews() {
-  if (!result.reviews.length) {$('reviewArea').innerHTML='';return;}
+  if (!planStarted||!result?.reviews.length) {$('reviewArea').innerHTML='';return;}
   $('reviewArea').innerHTML='<details class="review-box" '+(result.reviews.some(g=>!g.chosen)?'open':'')+'><summary>Сопоставление групп с нарядами</summary><p class="mini muted">У групп с одинаковым направлением и фракцией нет номера заявки в PDF. Выберите строку разнарядки. Учитываются только вагоны допустимых собственников.</p>'+
     result.reviews.map(g=>'<div class="review-row"><span><strong>'+esc(g.direction)+' · '+esc(g.fraction)+' · '+g.count+' ваг.</strong><small class="sub">'+esc(g.owners.join(', '))+'</small></span><select data-group="'+esc(g.id)+'" aria-label="Сопоставить группу '+esc(g.direction)+'"><option value="">Не сопоставлено</option><option value="__ignore__" '+(mappings[g.id]==='__ignore__'?'selected':'')+'>Не относится к разнарядке</option>'+
       g.options.map(x=>{const o=dispatch.orders.find(o=>o.id===x.id);return '<option value="'+esc(x.id)+'" '+(g.chosen===x.id?'selected':'')+' '+(!x.completed&&x.eligible>x.quantity?'disabled':'')+'>'+esc((x.completed?'Выполнена (не учитывать) · ':'')+o.request+' · '+o.order+' · строка '+o.id.split(':').pop()+' ('+x.eligible+'/'+x.quantity+')')+'</option>';}).join('')+
@@ -181,10 +207,12 @@ function renderReviews() {
 $('ordersInput').addEventListener('change',e=>importFile('orders',e.target.files[0]));
 $('reportInput').addEventListener('change',e=>importFile('wagons',e.target.files[0]));
 $('orderRows').addEventListener('change',e=>{if(e.target.matches('input[type=checkbox]'))toggle(e.target.dataset.id,e.target.checked);});
-$('orderRows').addEventListener('click',e=>{const button=e.target.closest('.complete-order');if(button){setCompleted(button.dataset.id,true);return;}if(e.target.closest('input,button'))return;const row=e.target.closest('tr[data-id]');if(row)toggle(row.dataset.id,!selected.has(row.dataset.id));});
-$('completedRows').addEventListener('click',e=>{const button=e.target.closest('.restore-order');if(button)setCompleted(button.dataset.id,false);});
+$('orderRows').addEventListener('click',e=>{if(e.target.closest('input,button'))return;const row=e.target.closest('tr[data-id]');if(row)toggle(row.dataset.id,!selected.has(row.dataset.id));});
+$('completedRows').addEventListener('click',e=>{const button=e.target.closest('.restore-order');if(button)restoreOrder(button.dataset.id);});
 $('selectAll').addEventListener('change',e=>{selected=new Set(e.target.checked?activeOrders().map(o=>o.id):[]); renderSelection();recalc();});
 $('clear').addEventListener('click',()=>{selected.clear();renderSelection();recalc();});
+$('removeCompleted').addEventListener('click',archiveSelected);
+$('startCalculation').addEventListener('click',()=>{if(!dispatch||!report||planStarted||selected.size)return;planStarted=true;recalc();});
 $('reviewArea').addEventListener('change',e=>{if(e.target.matches('[data-group]')) {const id=e.target.dataset.group;if(e.target.value)mappings[id]=e.target.value;else delete mappings[id];recalc();}});
 $('details').addEventListener('click',e=>{
   if(e.target.matches('.confirmOwners')) {
