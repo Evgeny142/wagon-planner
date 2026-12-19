@@ -1,6 +1,6 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders, readWagons,ownerKey} from './importers.mjs';
-import {makePlan,reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './planner.mjs?v=20261219-match3';
+import {readOrders, readWagons,ownerKey} from './importers.mjs?v=20261219-innov1';
+import {makePlan,reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './planner.mjs?v=20261219-innov1';
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -191,7 +191,7 @@ function detail(o,r) {
   }
   const parts=[...groups].sort((a,b)=>Math.max(...b[1].map(w=>w.hours))-Math.max(...a[1].map(w=>w.hours))).map(([k,ws])=>{
     const pathKey=JSON.stringify([o.id,k]),opened=openPaths.get(pathKey)??ws.some(w=>picked.has(w.number));
-    return '<details class="group" data-path="'+esc(pathKey)+'" '+(opened?'open':'')+'><summary>'+esc(k)+'<span class="right">'+ws.filter(w=>picked.has(w.number)).length+' в подборке / '+ws.length+' подходит</span></summary>'+
+    return '<details class="group" data-path="'+esc(pathKey)+'" '+(opened?'open':'')+'><summary>'+esc(k)+'<span class="right">'+ws.filter(w=>picked.has(w.number)).length+' в подборке / '+ws.length+' кандидатов</span></summary>'+
     '<table><thead><tr><th>Вагон</th><th>Собственник</th><th>Простой, ч</th><th>Состояние</th><th>Подбор</th></tr></thead><tbody>'+
     ws.map(w=>'<tr><td>'+esc(w.number)+'</td><td>'+esc(w.owner)+'</td><td>'+w.hours+'</td><td>'+esc(w.cargo)+'</td><td>'+(picked.has(w.number)?'✓':'—')+'</td></tr>').join('')+
     '</tbody></table></details>';
@@ -199,15 +199,17 @@ function detail(o,r) {
   const additional=r.possible_pct==null?0:Math.max(0,r.possible_pct-r.current_pct);
   const open=openDetails.get(o.id)??selected.size===1;
   const notices=[...r.issues,...(r.notices||[])];
-  const checks=(o.note?'<p class="detail-note">'+esc(o.note)+'</p>':'')+
+  const q=r.innovation;
+  const quotaText=q?(q.onlyUniversal||!q.limit?'Иннов. ФГК: не брать':'Иннов. ФГК: лимит '+q.limit+' на станцию · назначено '+q.occupied+' · остаток до подбора '+q.remaining):'';
+  const checks=(quotaText?'<p class="detail-note">'+esc(quotaText)+'</p>':'')+(o.note?'<p class="detail-note">'+esc(o.note)+'</p>':'')+
     (notices.length?'<ul class="warning detail-warnings">'+notices.map(i=>'<li>'+esc(i)+'</li>').join('')+'</ul>':'')+
     (holds.has(o.id)?'<button class="secondary release" data-id="'+esc(o.id)+'">Подтвердить повторный подбор</button>':'')+
-    (o.complex?'<div class="review-row"><label>Сверенные собственники (через +)<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc((reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div><p class="mini muted">Перед подтверждением проверьте исходные количества, уже оборудованные вагоны и особые условия. Автоматически разобрать квоты из свободного текста нельзя.</p>':'');
+    (o.complex?'<div class="review-row"><label>Сверенные собственники (через +)<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc((reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div><p class="mini muted">Перед подтверждением проверьте исходные количества, уже оборудованные вагоны и особые условия. Особые условия, кроме распознанных лимитов инновационных ФГК, сверяйте вручную.</p>':'');
   return '<article class="detail-card '+r.state+'" data-order="'+esc(o.id)+'"><header class="detail-head"><div><h3>'+esc(matchedDestination(o,result.resolved))+' · '+esc(o.fraction)+'</h3><p>Заявка '+esc(o.request)+' · '+esc(o.order)+' · '+esc(o.owners_raw)+'</p></div><span class="state">'+stateLabels[r.state]+'</span></header>'+
     '<div class="detail-numbers"><div><small>Собрано</small><b>'+r.assigned+' / '+o.quantity+'</b></div><div><small>Подбор</small><b>'+r.proposed+'</b></div><div><small>Возможно</small><b>'+pct(r.possible_pct)+'</b></div><div class="'+(r.deficit>0?'deficit':'')+'"><small>Дефицит</small><b>'+(r.deficit??'—')+'</b></div></div>'+
     '<div class="progress" role="img" aria-label="Собрано '+esc(pct(r.current_pct))+', возможно '+esc(pct(r.possible_pct))+'"><span class="done" style="width:'+r.current_pct+'%"></span><span class="planned" style="width:'+additional+'%"></span></div>'+
     (checks?'<div class="detail-checks">'+checks+'</div>':'')+
-    (parts?'<details class="detail-expand" data-order="'+esc(o.id)+'" '+(open?'open':'')+'><summary><span>Вагоны по путям ('+groups.size+')</span><span class="right">'+r.proposed+' в подборке / '+r.matching.length+' подходит</span></summary><div class="detail-paths">'+parts+'</div></details>':'<p class="detail-no-wagons">Нет подходящих порожних вагонов</p>')+
+    (parts?'<details class="detail-expand" data-order="'+esc(o.id)+'" '+(open?'open':'')+'><summary><span>Вагоны по путям ('+groups.size+')</span><span class="right">'+r.proposed+' в подборке / '+r.available+' доступно</span></summary><div class="detail-paths">'+parts+'</div></details>':'<p class="detail-no-wagons">Нет подходящих порожних вагонов</p>')+
     '</article>';
 }
 function renderReviews() {

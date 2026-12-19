@@ -1,7 +1,13 @@
 /** Local parsers. Input buffers never leave this module or browser memory. */
 export const clean=v=>String(v??'').replace(/\s+/gu,' ').trim();
 export const key=v=>clean(v).toLocaleLowerCase('ru').replace(/ё/g,'е');
-export const ownerKey=v=>key(v).replace(/[\s.]+/gu,'');
+const ownerToken=v=>key(v).replace(/[\s.]+/gu,'');
+// The PDF distinguishes the wagon type in the owner label. Keep the
+// original label for display and the type check, but unify FGK ownership.
+const fgkInnov=/^фгка[гк]иннов(?:ац(?:ионн[а-я]*)?)?$/u;
+export const innovativeOwner=v=>fgkInnov.test(ownerToken(v));
+export const ownerKey=v=>innovativeOwner(v)||/^фгка[гк]$/u.test(ownerToken(v))?'фгкаг':ownerToken(v);
+export const onlyUniversal=v=>/только\s+универсальн[а-я]*|иннов[а-я.]*\s*(?:вагон[а-я.]*\s*)?(?:не\s+(?:брать|берем|грузить|грузим|допуск[а-я]*)|запрещ[а-я]*)|(?:не\s+(?:брать|берем|грузить|грузим|допуск[а-я]*)|запрещ[а-я]*)\s+иннов[а-я.]*|без\s+иннов[а-я.]*/u.test(key(v));
 export const directionKey=v=>key(v).replace(/\s*\(\s*\d+\s*\)\s*$/u,'').trim();
 export function fractionKey(v){
   let s=key(v).replace(/\s/gu,'').replace(/[–—]/gu,'-');
@@ -139,7 +145,9 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
       if(!row.destination||!row.fraction||!owners.length||!row.kind)throw Error('Неполные данные наряда: строка '+rowno);
       orders.push({...row,id:sheet+':'+rowno,request:req.replace(/\.0$/u,''),quantity:qty,owners,complex,section,priority:orderRank(row.note)});
     }else{
-      const c=get('request');if(c){if(/\d{2}\.\d{2}\.\d{4}/u.test(c))dates.push(c);else if(/(?:вагон|долгосто|не более|заказ)/iu.test(c))notes.push(c);else if(c.length<=100)section=c;}
+      const c=get('request');if(c){if(/\d{2}\.\d{2}\.\d{4}/u.test(c))dates.push(c);else if(/(?:вагон|долгосто|не более|заказ|иннов|только\s+универсальн)/iu.test(c))notes.push(c);else if(c.length<=100)section=c;}
+      // Quota instructions may also occupy merged cells outside the request column.
+      for(const value of cells)if(/иннов|только\s+универсальн/iu.test(value))notes.push(value);
     }
   }
   if(!orders.length)throw Error('Не найдено ни одной строки наряда. Проверьте формат разнарядки.');

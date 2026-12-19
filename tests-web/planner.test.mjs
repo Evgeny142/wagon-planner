@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makePlan,groupId,sameGroup,formatGroupDirection,matchedDestination} from '../docs/planner.mjs';
-import {fractionKey,ownerParts,readOrders} from '../docs/importers.mjs';
+import {fractionKey,ownerParts,readOrders,ownerKey,innovativeOwner} from '../docs/importers.mjs';
 import sax from '../docs/vendor/sax.js';
 
 const order=(id,quantity,owners,destination='Пункт А',fraction='5-20',priority=4)=>({id,quantity,owners,destination,fraction,priority,kind:'ПВ',complex:false});
 const wagon=(n,owner,hours,direction='',cargo='ПОРОЖ',state='Исправный',path='1')=>({number:String(n).padStart(8,'0'),owner,hours,direction,cargo,state,path,station:'Станция',kind:'ПВ'});
-const plan=(orders,wagons,selected,opts={})=>makePlan({orders,outstay_allowed:!!opts.outstay},{wagons},selected,opts.mappings||{},opts.reviewed||{},opts.holds||[],opts.completed||[],opts.previous||{});
+const plan=(orders,wagons,selected,opts={})=>makePlan({orders,outstay_allowed:!!opts.outstay,notes:opts.notes||[]},{wagons},selected,opts.mappings||{},opts.reviewed||{},opts.holds||[],opts.completed||[],opts.previous||{});
 
 test('strict owner, oldest and serviceable empty wagons only',()=>{
   const r=plan([order('a',2,['А'])],[wagon(1,'А',10),wagon(2,'А',50),wagon(3,'А',100),wagon(4,'Б',2000),wagon(5,'А',3000,'','ПОРОЖ','Брак'),wagon(6,'А',4000,'Пункт А')],['a']).rows[0];
@@ -159,4 +159,68 @@ test('chooses 3 feasible full orders instead of 2 incompatible ones',()=>{
 });
 test('invalid file rejected',async()=>{
   await assert.rejects(readOrders(new Uint8Array([0,1,2]),'bad.ods',sax),/архив/i);
+});
+
+const fgk='ФГК аг',innov='ФГК аг иннов';
+const quota=(station,n)=>'ст. '+station+' не более — 195 универсальных; не более — '+n+' инновационных;';
+test('FGK aliases unify ownership without confusing wagon type or other owners',()=>{
+  assert.equal(ownerKey(fgk),ownerKey(innov));
+  assert.equal(ownerKey(fgk),ownerKey('ФГК АК инновационные'));
+  assert.equal(innovativeOwner(fgk),false);
+  assert.equal(innovativeOwner('ФГК АК инновационные'),true);
+  assert.notEqual(ownerKey('ФГК Иннов другой'),ownerKey(fgk));
+  assert.notEqual(ownerKey('ПГК иннов'),ownerKey(fgk));
+});
+test('explicit station permission is an exception to the general universal-only rule',()=>{
+  const os=[order('a',5,[fgk],'ТОБОЛЬСК'),order('b',2,[fgk],'СУРГУТ'),order('c',2,[fgk],'ДЕМЬЯНКА')];
+  const ws=[wagon(1,innov,100),wagon(2,innov,80),wagon(3,fgk,20),wagon(4,fgk,10),wagon(5,'Другой',1000)];
+  const notes=['Вагоны собственностью ФГК аг в погрузку берем только универсальные',quota('Тобольск',1),quota('Сугрут',0),'Демьянка не более — 63 универсальных;'];
+  const r=plan(os,ws,['a'],{notes}).rows;
+  assert.deepEqual(r.map(x=>x.innovation.limit),[1,0,0]);
+  assert.deepEqual(r[0].wagons.map(w=>w.number),['00000001','00000003','00000004']);
+  assert.equal(r[0].available,3);
+  assert.equal(r[1].available,2);assert.equal(r[2].available,2);
+});
+test('only universal destination or order overrides positive allowance; missing rule is zero',()=>{
+  const os=[order('a',3,[fgk],'Тобольск'),{...order('b',3,[fgk],'Пункт Б'),note:'Только универсальные'},order('c',3,[fgk],'Иное')],ws=[wagon(1,innov,100),wagon(2,fgk,10)];
+  const r=plan(os,ws,[],{notes:[quota('Тобольск',4),'ст. Тобольск только универсальные',quota('Пункт Б',4)]}).rows;
+  assert.deepEqual(r.map(x=>x.available),[1,1,1]);
+  assert.deepEqual(r.map(x=>x.innovation.remaining),[0,0,0]);
+});
+test('directed innovative wagons are counted regardless of matches or removed orders',()=>{
+  const os=[order('a',2,[fgk],'Тобольск'),order('b',2,[fgk],'Тобольск','20-40')],ws=[
+    wagon(1,innov,100,'ТОБОЛЬСК(4)','Щ5/20'),wagon(2,innov,90,'ТОБОЛЬСК(9)','БХ'),wagon(3,innov,88,'ТОБОЛЬСК(1)','Щ20/40'),wagon(4,innov,70),wagon(5,innov,60),wagon(6,fgk,20)];
+  const r=plan(os,ws,['a'],{notes:[quota('Тобольск',4)],completed:['b']}).rows[0];
+  assert.equal(r.assigned,1);
+  assert.deepEqual(r.innovation,{limit:4,occupied:3,remaining:1,onlyUniversal:false});
+  assert.equal(r.proposed,1);assert.equal(r.wagons[0].owner,innov);
+});
+test('one common innovative limit for all selected orders, respects full order preference',()=>{
+  const os=[order('a',2,[fgk],'Тобольск'),order('b',2,[fgk],'Тобольск')],ws=[wagon(1,innov,100),wagon(2,innov,90),wagon(3,innov,80),wagon(4,fgk,10)];
+  const r=plan(os,ws,['a','b'],{notes:[quota('Тобольск',1)]}).rows;
+  assert.equal(r.reduce((n,x)=>n+x.wagons.filter(w=>innovativeOwner(w.owner)).length,0),1);
+  assert.equal(r.reduce((n,x)=>n+x.proposed,0),2);
+  assert.equal(r.filter(x=>x.state==='possible').length,1);
+});
+test('shared limit is consumed between priorities; separate stations have independent limits',()=>{
+  const os=[order('a',1,[fgk],'Тобольск','5-20',1),order('b',1,[fgk],'Тобольск','5-20',2),order('c',1,[fgk],'Пункт Б','5-20',2)];
+  const ws=[wagon(1,innov,100),wagon(2,innov,90),wagon(3,innov,80),wagon(4,fgk,10)];
+  const r=plan(os,ws,['a','b','c'],{notes:[quota('Тобольск',1),quota('Пункт Б',1)]}).rows;
+  assert.deepEqual(r.map(x=>x.wagons[0]?.number),['00000001','00000004','00000002']);
+});
+test('different allowed owners still match precisely with shared innovative gates',()=>{
+  const os=[order('a',2,[fgk,'Б'],'Тобольск'),order('b',2,[fgk],'Тобольск')],ws=[wagon(1,innov,100),wagon(2,innov,90),wagon(3,fgk,80),wagon(4,'Б',10),wagon(5,'Б',8)];
+  const r=plan(os,ws,['a','b'],{notes:[quota('Тобольск',1)]}).rows;
+  assert.deepEqual(r.map(x=>x.proposed),[2,2]);
+  assert.ok(r[0].wagons.every(w=>w.owner==='Б'));assert.ok(r[1].wagons.every(w=>ownerKey(w.owner)===ownerKey(fgk)));
+});
+test('physical mixed FGK group matches by unified owner and consumes quota',()=>{
+  const os=[order('a',2,[fgk],'Тобольск')],ws=[wagon(1,innov,100,'ТОБОЛЬСК(1)','Щ5/20'),wagon(2,fgk,10,'ТОБОЛЬСК(1)','Щ5/20'),wagon(3,innov,200)];
+  const r=plan(os,ws,['a'],{notes:[quota('Тобольск',1)]});
+  assert.equal(r.reviews.length,0);assert.equal(r.rows[0].assigned,2);assert.equal(r.rows[0].available,0);
+});
+test('quota above already equipped wagons is reported but more innovations never proposed',()=>{
+  const os=[order('a',3,[fgk],'Тобольск')],ws=[wagon(1,innov,100,'ТОБОЛЬСК(1)','Щ5/20'),wagon(2,innov,200),wagon(3,fgk,10)];
+  const r=plan(os,ws,['a'],{notes:[quota('Тобольск',0)]}).rows[0];
+  assert.equal(r.assigned,1);assert.ok(r.notices.some(s=>s.includes('сверх разрешения')));assert.deepEqual(r.wagons.map(w=>w.owner),[fgk]);
 });
