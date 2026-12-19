@@ -1,6 +1,6 @@
 import * as pdf from './vendor/pdf.mjs';
 import {readOrders, readWagons} from './importers.mjs';
-import {makePlan,reportGroupMembers,sameGroup} from './planner.mjs';
+import {makePlan,reportGroupMembers,sameGroup} from './planner.mjs?v=20261219-match2';
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -212,11 +212,18 @@ function renderReviews() {
     const choices=g.options.map(x=>{
       const o=dispatch.orders.find(o=>o.id===x.id),current=x.ids.includes(g.chosen);
       const match=x.eligible===g.count&&x.before+x.eligible===x.quantity;
-      const remaining=x.total>1?x.count+' из '+x.total+' нарядов доступно · по '+x.quantity+' ваг.':x.quantity+' ваг. · строка '+o.id.split(':').pop();
-      const label=x.completed?'Ранее убран · не учитывать':current?'Сопоставлено':match?'После сопоставления: '+(x.before+x.eligible)+' / '+x.quantity+' · полностью':'После сопоставления: '+(x.before+x.eligible)+' / '+x.quantity;
+      const remaining=x.total>1?'Нарядов по '+x.quantity+' ваг.: '+x.count+' из '+x.total+' доступно':x.quantity+' ваг.';
+      // Row coordinates are internal identifiers, not a way for the operator
+      // to distinguish orders. Show the real terms where they differ.
+      const peers=g.options.map(v=>dispatch.orders.find(p=>p.id===v.id)).filter(p=>p&&p.id!==o.id&&p.request===o.request);
+      const terms=[['load_date','Погрузка'],['valid_until','Действует до'],['consignee','Грузополучатель'],['shipment','Отправка'],['note','Примечание'],['section','Раздел']]
+        .filter(([key])=>o[key]&&peers.some(p=>String(p[key]??'')!==String(o[key])))
+        .map(([key,title])=>title+': '+o[key]);
+      const label=x.completed?'Ранее убран · не учитывать':current?'Сопоставлено · '+(x.before+x.eligible)+' / '+x.quantity+' ваг.':'Собрано '+x.before+' / '+x.quantity+' → будет '+(x.before+x.eligible)+' / '+x.quantity;
       return '<button type="button" class="match-option'+(current?' current':'')+(x.completed?' muted-option':'')+'" data-group="'+esc(g.id)+'" data-order="'+esc(x.id)+'" aria-pressed="'+current+'">'+
         '<span class="option-top"><strong>Заявка '+esc(o.request)+'</strong><span class="match-badge '+(match&&!x.completed?'good':'')+'">'+esc(current?'Выбрано':x.completed?'Убран':match&&exact.length===1?'Полная комплектация':match?'Подходит по объёму':x.eligible<g.count?'Часть группы':'Частично')+'</span></span>'+
         '<span class="option-sub">'+esc(o.order)+' · '+esc(remaining)+'</span><span class="option-sub">'+esc(o.owners_raw)+'</span>'+
+        terms.map(t=>'<span class="option-sub">'+esc(t)+'</span>').join('')+
         '<span class="option-result">'+esc(label)+'</span>'+
         (x.eligible<g.count?'<span class="option-warning">Подходят '+x.eligible+' из '+g.count+' вагонов группы</span>':'')+
         (x.needsReview&&!x.completed?'<span class="option-warning">Требуется дополнительная сверка наряда</span>':'')+'</button>';
