@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Подбор вагонов</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="./style.css">
+<script src="./vendor/sax.js" defer></script>
+<script type="module" src="./app.js"></script>
+</head>
+<body>
+<header class="topbar"><div class="brand"><span class="logo" aria-hidden="true">▤</span><h1>Подбор вагонов</h1></div><span class="local"><i></i> Обработка в браузере</span></header>
+<main>
+<section class="imports" aria-label="Загрузка исходных документов">
+ <label class="upload"><span class="file-icon" aria-hidden="true">X</span><span class="uploadtext"><strong>Разнарядка</strong><small id="ordersFile">ODS или Excel</small></span><input id="ordersInput" type="file" accept=".ods,.xlsx,.xlsm"><span class="action">Загрузить</span></label>
+ <label class="upload"><span class="file-icon pdf" aria-hidden="true">PDF</span><span class="uploadtext"><strong>Простой вагонов</strong><small id="reportFile">PDF</small></span><input id="reportInput" type="file" accept=".pdf"><span class="action">Загрузить</span></label>
+</section>
+<div id="alert" role="status" aria-live="polite" hidden></div>
+<section id="empty" class="empty">
+ <div class="empty-icon" aria-hidden="true">▤</div><h2>Загрузите два документа</h2>
+ <p>Разнарядка и PDF-отчёт необходимы для расчёта наличия и подборки.</p>
+</section>
+<section id="workspace" hidden>
+ <div class="heading"><div><h2>Разнарядка</h2><p id="subtitle"></p></div><div class="metrics" id="metrics"></div></div>
+ <div id="notesArea"></div>
+ <div class="table-wrap">
+   <table id="orders"><thead><tr>
+      <th class="check"><input aria-label="Выбрать все наряды" id="selectAll" type="checkbox"></th>
+      <th>№ заявки / наряда</th><th>Направление</th><th>Фракция</th><th>Собственники</th>
+      <th class="numeric">Нужно</th><th class="numeric">Собрано</th><th class="numeric">Доступно</th>
+      <th>Возможно</th>
+   </tr></thead><tbody id="orderRows"></tbody></table>
+ </div>
+ <div class="table-footer"><span id="selectionText"></span><button id="clear" type="button" class="secondary">Снять выбор</button></div>
+ <section id="details" aria-live="polite"></section>
+ <div id="reviewArea"></div>
+</section>
+</main>
+</body>
+</html>

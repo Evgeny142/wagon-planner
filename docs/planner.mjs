@@ -1,0 +1,148 @@
+import {key,ownerKey,directionKey,fractionKey} from './importers.mjs';
+const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
+const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
+const older=(a,b)=>b.hours-a.hours||a.number.localeCompare(b.number);
+const compatible=(o,w)=>key(o.kind)===key(w.kind)&&o.ownerKeys.has(ownerKey(w.owner));
+function available(w,o,outstay){
+  return compatible(o,w)&&key(w.state)==='исправный'&&(key(w.cargo)==='порож'||(outstay&&key(w.cargo)==='отстой'))&&!w.direction&&!key(w.path).includes('тим');
+}
+export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);
+function graph(n){return Array.from({length:n},()=>[]);}
+function edge(g,u,v,cap,cost=0){const e={to:v,rev:g[v].length,cap,cost,original:cap};g[u].push(e);g[v].push({to:u,rev:g[u].length-1,cap:0,cost:-cost,original:0});return e;}
+function dinic(g,s,t,limit){
+  let flow=0;
+  while(flow<limit){
+    const l=Array(g.length).fill(-1),q=[s];l[s]=0;
+    for(let i=0;i<q.length;i++)for(const e of g[q[i]])if(e.cap>0&&l[e.to]<0){l[e.to]=l[q[i]]+1;q.push(e.to);}
+    if(l[t]<0)break;
+    const pos=Array(g.length).fill(0);
+    function dfs(u,f){if(u===t)return f;for(;pos[u]<g[u].length;pos[u]++){const e=g[u][pos[u]];if(e.cap>0&&l[e.to]===l[u]+1){const n=dfs(e.to,Math.min(f,e.cap));if(n){e.cap-=n;g[e.to][e.rev].cap+=n;return n;}}}return 0;}
+    let v;while(flow<limit&&(v=dfs(s,limit-flow)))flow+=v;
+  }
+  return flow;
+}
+/** Find maximum feasible number of complete orders in one priority tier.
+ * Group wagons by their compatibility signatures; feasibility is integral max-flow.
+ * Exhaustive branch-and-bound is bounded. Never claim an unproved optimum. */
+function completeSubset(orders, candidates, remaining){
+  const sorted=orders.filter(o=>candidates.get(o.id).length>=remaining.get(o.id)).sort((a,b)=>remaining.get(a.id)-remaining.get(b.id)||candidates.get(a.id).length-candidates.get(b.id).length||a.id.localeCompare(b.id));
+  const indices=new Map();
+  sorted.forEach((o,j)=>{for(const w of candidates.get(o.id)){if(!indices.has(w.number))indices.set(w.number,[]);indices.get(w.number).push(j);}});
+  const buckets=new Map();
+  for(const a of indices.values()){const k=a.join(',');if(!buckets.has(k))buckets.set(k,{indices:a,count:0});buckets.get(k).count++;}
+  const b=[...buckets.values()], n=sorted.length, needs=sorted.map(o=>remaining.get(o.id)), supply=indices.size;
+  if(n>80)throw Error('Для совместного расчёта выберите не более 80 нарядов.');
+  let evaluations=0;const limit=20000, started=Date.now();
+  function feasible(chosen){
+    if(++evaluations>limit||Date.now()-started>2500)throw Error('Слишком много конкурирующих нарядов для точной проверки. Выберите меньшую группу.');
+    const total=chosen.reduce((a,j)=>a+needs[j],0);
+    if(total>supply)return false;
+    const g=graph(2+b.length+n),s=0,t=g.length-1, set=new Set(chosen);
+    b.forEach((x,i)=>{const eligible=x.indices.filter(j=>set.has(j));if(!eligible.length)return;edge(g,s,i+1,x.count);for(const j of eligible)edge(g,i+1,b.length+1+j,x.count);});
+    for(const j of chosen)edge(g,b.length+1+j,t,needs[j]);
+    return dinic(g,s,t,total)===total;
+  }
+  let best=[];
+  for(let j=0;j<n;j++)if(feasible([...best,j]))best.push(j);
+  function upper(pos,total){let k=0;for(let j=pos;j<n;j++){if(total+needs[j]>supply)break;total+=needs[j];k++;}return k;}
+  function visit(pos,chosen,total){
+    if(chosen.length>best.length)best=chosen.slice();
+    if(pos===n||chosen.length+upper(pos,total)<=best.length)return;
+    const next=[...chosen,pos];
+    if(total+needs[pos]<=supply&&feasible(next))visit(pos+1,next,total+needs[pos]);
+    visit(pos+1,chosen,total);
+  }
+  visit(0,[],0);
+  return new Set(best.map(j=>sorted[j].id));
+}
+/** Max cardinality min-cost matching. Costs reward the proven complete subset,
+ * then near-completion and longest waiting time. Residual edges resolve overlaps. */
+function allocateTier(orders,candidates,remaining,complete){
+  if(orders.length===1){const id=orders[0].id;return new Map([[id,candidates.get(id).slice(0,remaining.get(id))]]);}
+  const wagonMap=new Map();for(const o of orders)for(const w of candidates.get(o.id))wagonMap.set(w.number,w);
+  const ws=[...wagonMap.values()].sort(older),n=ws.length,m=orders.length;
+  const output=new Map(orders.map(o=>[o.id,[]]));if(!n)return output;
+  if(n>5000)throw Error('Слишком большой парк для совместного расчёта. Выберите меньше нарядов.');
+  const wi=new Map(ws.map((w,i)=>[w.number,i])),g=graph(n+m+2),s=0,t=n+m+1, links=[];
+  const weight=n*n+1,bonus=(10001*weight+n)*n+1;
+  let rank=n;
+  ws.forEach((w,i)=>{if(i&&w.hours!==ws[i-1].hours)rank=n-i;edge(g,s,1+i,1,-rank);});
+  orders.forEach((o,j)=>{
+    const need=remaining.get(o.id), node=n+1+j;
+    edge(g,node,t,need,-(Math.round(10000/need)*weight+(complete.has(o.id)?bonus:0)));
+    for(const w of candidates.get(o.id))links.push({o,w,e:edge(g,wi.get(w.number)+1,node,1)});
+  });
+  const started=Date.now();
+  while(true){
+    if(Date.now()-started>5000)throw Error('Совместная подборка слишком сложна. Выберите меньше нарядов.');
+    const d=Array(g.length).fill(Infinity),prev=Array(g.length),inQ=new Uint8Array(g.length),q=[s];d[s]=0;inQ[s]=1;
+    for(let i=0;i<q.length;i++){
+      const u=q[i];inQ[u]=0;
+      for(const [j,e] of g[u].entries())if(e.cap&&d[e.to]>d[u]+e.cost){d[e.to]=d[u]+e.cost;prev[e.to]=[u,j];if(!inQ[e.to]){inQ[e.to]=1;q.push(e.to);}}
+    }
+    if(!prev[t])break;
+    for(let v=t;v!==s;){const [u,j]=prev[v],e=g[u][j];e.cap--;g[v][e.rev].cap++;v=u;}
+  }
+  for(const {o,w,e} of links)if(!e.cap)output.get(o.id).push(w);
+  for(const id of complete)if(output.get(id).length!==remaining.get(id))throw Error('Не удалось подтвердить полную подборку. Расчёт остановлен.');
+  for(const a of output.values())a.sort(older);
+  return output;
+}
+export function optimal(orders,candidates,remaining){
+  const used=new Set(),out=new Map();
+  for(const rank of [...new Set(orders.map(o=>o.priority??4))].sort((a,b)=>a-b)){
+    const tier=orders.filter(o=>(o.priority??4)===rank), c=new Map(tier.map(o=>[o.id,candidates.get(o.id).filter(w=>!used.has(w.number))]));
+    const complete=completeSubset(tier,c,remaining),alloc=allocateTier(tier,c,remaining,complete);
+    for(const [id,ws] of alloc){out.set(id,ws);for(const w of ws){if(used.has(w.number))throw Error('Повторный вагон в подборке.');used.add(w.number);}}
+  }
+  return out;
+}
+
+export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[]){
+  const orders=[],issues=new Map(),notices=new Map(),fold=new Set(holds),selectedSet=new Set(selected);
+  for(const raw of dispatch.orders){
+    const o={...raw,ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean))};
+    if(!o.ownerKeys.size)push(issues,o.id,'Не заданы допустимые собственники.');
+    if(o.complex&&!Object.hasOwn(reviewed,o.id))push(issues,o.id,'Сверьте составное поле собственников и индивидуальные ограничения.');
+    if(fold.has(o.id))push(issues,o.id,'Ранее собранная группа исчезла из отчёта. Проверьте, актуален ли наряд.');
+    orders.push(o);
+  }
+  const byId=new Map(orders.map(o=>[o.id,o])),groups=new Map(),assigned=new Map(),reviews=[];
+  for(const w of report.wagons)if(w.direction&&!['порож','отстой'].includes(key(w.cargo))&&key(w.state)==='исправный')push(groups,groupId(w),w);
+  for(const [gid,ws] of groups){
+    const [dest,frac,kind]=JSON.parse(gid);
+    const options=orders.filter(o=>directionKey(o.destination)===directionKey(dest)&&fractionKey(o.fraction)===frac&&key(o.kind)===kind);
+    if(!options.length)continue;
+    const comp=new Map(options.map(o=>[o.id,ws.filter(w=>compatible(o,w))]));
+    let plausible=options.filter(o=>comp.get(o.id).length||o.complex);if(!plausible.length)plausible=options;
+    const ids=plausible.map(o=>o.id);
+    let chosen=mappings[gid];
+    const review=()=>reviews.push({id:gid,direction:ws[0].direction,fraction:ws[0].cargo,count:ws.length,owners:[...new Set(ws.map(w=>w.owner))].sort(),options:plausible.map(o=>({id:o.id,eligible:comp.get(o.id).length,quantity:o.quantity})),chosen:ids.includes(chosen)||chosen==='__ignore__'?chosen:''});
+    if(chosen==='__ignore__'){review();continue;}
+    const auto=ids.length===1&&comp.get(ids[0]).length===ws.length&&ws.length<=plausible[0].quantity&&!get(issues,ids[0]).length;
+    if(!ids.includes(chosen)&&auto)chosen=ids[0];
+    if(ids.includes(chosen)){
+      const allowed=comp.get(chosen),old=get(assigned,chosen);
+      if(allowed.length&&old.length+allowed.length<=byId.get(chosen).quantity){
+        assigned.set(chosen,old.concat(allowed));
+        if(allowed.length!==ws.length)push(notices,chosen,'Часть сопоставленной группы не соответствует собственникам; не зачтена.');
+      }else push(issues,chosen,'Группа не соответствует собственникам или превышает объём наряда.');
+    }else for(const id of ids)push(issues,id,'Требуется сопоставление группы с нарядом.');
+    if(!auto||Object.hasOwn(mappings,gid))review();
+  }
+  const remaining=new Map(orders.map(o=>[o.id,Math.max(0,o.quantity-get(assigned,o.id).length)]));
+  const candidates=new Map(orders.map(o=>[o.id,report.wagons.filter(w=>available(w,o,dispatch.outstay_allowed)).sort(older)]));
+  const selectedOrders=orders.filter(o=>selectedSet.has(o.id)&&!get(issues,o.id).length&&remaining.get(o.id));
+  const allocation=optimal(selectedOrders,candidates,remaining);
+  const rows=orders.map(o=>{
+    const id=o.id,actual=get(assigned,id).length,c=candidates.get(id),problem=get(issues,id),selected=selectedSet.has(id);
+    const proposed=selected?get(allocation,id):!problem.length?c.slice(0,remaining.get(id)):[];
+    const possible=actual+proposed.length;
+    return {id,assigned:actual,available:c.length,proposed:proposed.length,current_pct:Math.round(1000*actual/o.quantity)/10,
+      possible_pct:problem.length?null:Math.round(1000*possible/o.quantity)/10,deficit:problem.length?null:Math.max(0,o.quantity-possible),
+      state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
+      issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],wagons:selected?proposed:[],matching:selected?c:[]};
+  });
+  return {rows,reviews,report_count:report.wagons.length,empty_count:report.wagons.filter(w=>key(w.cargo)==='порож'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length,
+    outstay_count:report.wagons.filter(w=>key(w.cargo)==='отстой'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length};
+}
