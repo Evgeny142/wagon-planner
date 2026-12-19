@@ -60,7 +60,7 @@ async function importFile(kind, file) {
       dispatch=data;
       planStarted=false;
       result=null;
-      selected.clear(); mappings={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
+      page='orders';ownerDrafts.clear();$('tableWrap').scrollTop=0;selected.clear(); mappings={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
       saveCompleted();
     } else {
       if(report){
@@ -73,7 +73,7 @@ async function importFile(kind, file) {
     }
     files[kind]=file.name;
     $(kind==='orders'?'ordersFile':'reportFile').textContent=file.name;
-    notify('');
+    syncFiles();notify('');
     await recalc(previous);
   } catch(e) {
     notify(e.message+' Последние успешно загруженные данные сохраняются.',true);
@@ -111,21 +111,53 @@ async function recalc(previous=null) {
     if(seq===revision) { planStarted=false;result=null;notify(e.message,true);render(); }
   } finally {if(seq===revision)$('workspace').setAttribute('aria-busy','false');}
 }
-function toggle(id, checked) {
-  if(completed.has(id))return;
-  if (checked) selected.add(id); else selected.delete(id);
-  renderSelection();
-  recalc();
+let page='orders';
+const ownerDrafts=new Map();
+const tabs=['orders','review','completed'];
+function switchPage(next){
+  page=next;
+  for(const name of tabs)$(name+'Tab').setAttribute('aria-pressed',String(name===page));
+  $('ordersPanel').hidden=page!=='orders';
+  $('reviewArea').hidden=page!=='review';
+  $('completedBox').hidden=page!=='completed';
+  $('actions').hidden=page!=='orders';
 }
-function renderSelection() {
+function syncFiles(){
+  for(const [what,label] of [['orders','Разнарядка'],['report','Отчёт']]){
+    const name=files[what==='orders'?'orders':'wagons'];
+    const control=$(what+'Upload'),isReport=what==='report';
+    control.classList.toggle('loaded',!!name);
+    control.title=name?name+' — выбрать другой файл':label;
+    $(what+'Action').textContent=dispatch?(isReport?(name?'Обновить отчёт':'Загрузить отчёт'):'Разнарядка'):(name?'Заменить':'Выбрать файл');
+    $(what+'Input').setAttribute('aria-label',(name?'Заменить файл — ':'Загрузить файл — ')+label+(name?' · '+name:''));
+  }
+  if(dispatch&&!$('fileBar').contains($('imports')))$('fileBar').append($('imports'));
+  if(!dispatch&&report)$('firstHint').textContent='Отчёт загружен. Выберите разнарядку и уберите выполненные заявки перед расчётом.';
+}
+// Bring the top of a newly expanded breakdown into view even on the last row.
+function reveal(id){
+  const row=rowFor(id),detail=row?.nextElementSibling;
+  if(!detail?.classList.contains('inline'))return;
+  const wrap=$('tableWrap'),box=wrap.getBoundingClientRect();
+  const top=row.getBoundingClientRect().top-box.top-$('orders').tHead.offsetHeight;
+  const below=detail.getBoundingClientRect().bottom-box.bottom;
+  if(top<0||below>0)wrap.scrollTop+=Math.min(top,Math.max(0,below));
+}
+async function toggle(id,checked){
+  if(completed.has(id))return;
+  if(checked){selected.add(id);openDetails.set(id,true);}
+  else selected.delete(id);
+  renderSelection();
+  await recalc();
+  if(checked&&selected.has(id))reveal(id);
+}
+function renderSelection(){
   const count=activeOrders().length;
-  const calculated=planStarted&&!!result;
-  $('selectionText').textContent=selected.size?'Выбрано нарядов: '+selected.size+(calculated?' · расчёт без повторного использования вагонов':''):calculated?'Выберите наряды для подборки':'Активных нарядов: '+count;
-  if(!count)$('selectionText').textContent='Нет активных заявок';
-  $('clear').disabled=!selected.size;
-  $('removeCompleted').disabled=!selected.size;
+  $('selectionActions').hidden=!selected.size;
+  $('selectionText').textContent='Выбрано '+selected.size;
+  $('selectionText').title=planStarted?'В совместной подборке каждый вагон учитывается один раз':'Отмечены наряды для исключения из расчёта';
   $('startCalculation').hidden=planStarted||!report;
-  $('startCalculation').disabled=!!selected.size;
+  $('startCalculation').disabled=!!selected.size||!count;
   $('selectAll').disabled=!count;
   $('selectAll').checked=count>0&&selected.size===count;
   $('selectAll').indeterminate=selected.size>0&&selected.size<count;
@@ -147,74 +179,94 @@ function restoreOrder(id) {
   renderSelection();
   recalc();
 }
-function renderCompleted() {
+function renderCompleted(){
   const orders=dispatch.orders.filter(o=>completed.has(o.id));
-  $('completedBox').hidden=!orders.length;
-  if(!orders.length)$('completedBox').open=false;
-  $('completedSummary').textContent='Выполненные заявки ('+orders.length+')';
-  $('completedRows').innerHTML=orders.map(o=>'<div class="completed-row"><div><strong>'+esc(o.request)+' · '+esc(o.destination)+' · '+esc(o.fraction)+'</strong><span class="sub">'+esc(o.order)+' · '+o.quantity+' ваг. · '+esc(o.owners_raw)+'</span></div><button type="button" class="secondary restore-order" data-id="'+esc(o.id)+'">Восстановить</button></div>').join('');
+  $('completedCount').textContent=orders.length;
+  $('completedRows').innerHTML=orders.map(o=>'<div class="list-row"><div><strong>'+esc(o.destination)+' · '+esc(o.fraction)+'</strong><span class="sub">№ '+esc(o.request)+' · '+esc(o.order)+' · '+o.quantity+' ваг. · '+esc(o.owners_raw)+'</span></div><button type="button" class="secondary restore-order" data-id="'+esc(o.id)+'">Восстановить</button></div>').join('')||'<p class="blank">Выполненных заявок нет</p>';
 }
-function render() {
+function render(){
   const calculated=planStarted&&!!result;
+  const scroll=$('tableWrap'),offset=scroll.scrollTop,left=scroll.scrollLeft;
+  const focus=document.activeElement,wasFocused=focus?.matches('#orderRows input[type=checkbox]')?focus.dataset.id:null;
   $('empty').hidden=true;$('workspace').hidden=false;
-  $('subtitle').textContent=[dispatch.dates.join(' · '),report?.stamp].filter(Boolean).join(' · ');
-  $('metrics').innerHTML=calculated?'<div class="metric"><b>'+result.report_count+'</b> вагонов в отчёте</div><div class="metric"><b>'+result.empty_count+'</b> порожних ПВ</div>':'';
+  const dates=dispatch.dates.join(' · ');
+  $('subtitle').innerHTML=(dates?'<span class="dates">'+esc(dates)+'</span>':'')+(report?'<span class="stamp">'+esc(report.stamp)+'</span>':'');
+  $('metrics').innerHTML=calculated?'<span><b>'+result.report_count+'</b> вагонов в отчёте</span><span><b>'+result.empty_count+'</b> порожних ПВ</span>':'';
   $('preparationHint').hidden=calculated;
-  $('preparationHint').textContent='Отметьте выполненные наряды и нажмите «Убрать выполненные». '+(report?'Когда список готов, нажмите «Рассчитать».':'Затем загрузите PDF-отчёт простоя.');
-  for(const id of ['assignedHead','availableHead','possibleHead'])$(id).hidden=!calculated;
+  $('preparationHint').textContent='Отметьте и уберите выполненные наряды. '+(report?'Затем нажмите «Рассчитать».':'Затем загрузите PDF-отчёт для расчёта.');
+  $('quantityHead').textContent=calculated?'Собрано / план':'Нужно';
+  for(const id of ['availableHead','possibleHead'])$(id).hidden=!calculated;
   $('orders').className=calculated?'':'preparation';
-  $('notesArea').innerHTML=dispatch.notes.length?'<details class="note-box"><summary>Указания разнарядки ('+dispatch.notes.length+')</summary><ul>'+dispatch.notes.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul><p class="mini muted">Неоднозначные текстовые ограничения и согласования необходимо сверить вручную перед использованием плана.</p></details>':'';
-  $('orderRows').innerHTML=activeOrders().map(o=>{
-    const r=calculated?result.rows.find(x=>x.id===o.id):null;
-    return '<tr class="'+(r?.state||'')+(selected.has(o.id)?' selected':'')+'" data-id="'+esc(o.id)+'">'+
-      '<td class="check"><input aria-label="Выбрать наряд '+esc(o.order)+'" type="checkbox" data-id="'+esc(o.id)+'" '+(selected.has(o.id)?'checked':'')+'></td>'+
-      '<td>'+esc(o.request)+'<span class="sub">'+esc(o.order)+'</span></td>'+
-      '<td class="destination">'+esc(calculated?matchedDestination(o,result.resolved):o.destination)+'<span class="sub">'+esc(o.railway)+(o.load_date?' · '+esc(o.load_date):'')+'</span></td>'+
-      '<td>'+esc(o.fraction)+'</td><td class="owners" title="'+esc(o.owners_raw)+'">'+esc(o.owners_raw)+'</td>'+
-      '<td class="numeric">'+o.quantity+'</td>'+
-      (r?'<td class="numeric">'+r.assigned+'</td><td class="numeric">'+r.available+'</td><td><span class="state">'+esc(pct(r.possible_pct))+' · '+stateLabels[r.state]+'</span></td>':'')+'</tr>';
-  }).join('')||'<tr class="no-orders"><td colspan="'+(calculated?9:6)+'">Все заявки убраны из рабочей разнарядки. При необходимости восстановите их ниже.</td></tr>';
-  renderSelection();
-  $('details').innerHTML=calculated&&selected.size?
-    '<div class="detail-section-head"><h2>Подбор вагонов</h2>'+(selected.size>1?'<p>В совместную подборку каждый вагон входит не более одного раза.</p>':'')+'</div>'+
-    activeOrders().filter(o=>selected.has(o.id)).map(o=>detail(o,result.rows.find(r=>r.id===o.id))).join(''):'';
-  renderCompleted();
-  renderReviews();
+  $('showNotes').hidden=!dispatch.notes.length;
+  $('notesCount').textContent=dispatch.notes.length;
+  $('notesArea').innerHTML='<ul>'+dispatch.notes.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul><p class="hint">Неоднозначные ограничения и согласования сверьте вручную.</p>';
+  const orders=activeOrders();
+  $('ordersCount').textContent=orders.length;
+  const byId=new Map((result?.rows||[]).map(r=>[r.id,r]));
+  $('orderRows').innerHTML=orders.map(o=>{
+    const r=calculated?byId.get(o.id):null,checked=selected.has(o.id);
+    const id=esc(o.id),dest=r?matchedDestination(o,result.resolved):o.destination;
+    const sub=[o.railway,o.load_date].filter(Boolean).join(' · ');
+    const owners=o.complex?o.owners.join(' + '):o.owners_raw;
+    const label=esc(dest+' · '+o.request+' · '+o.order);
+    const expanded=r&&checked&&openDetails.get(o.id)!==false;
+    const status=r?'<span class="state">'+(r.possible_pct!=null?'<b>'+pct(r.possible_pct)+'</b>':'')+stateLabels[r.state]+'</span>':'';
+    const warning=r&&r.state!=='review'&&r.notices.length?'<span class="flag" title="'+esc([...r.issues,...r.notices].join(' · '))+'" aria-label="Есть замечания">!</span>':'';
+    return '<tr class="order '+(r?.state||'')+(checked?' selected':'')+'" data-id="'+id+'">'+
+      '<td class="check"><input aria-label="Выбрать '+label+'" type="checkbox" data-id="'+id+'" '+(checked?'checked':'')+'></td>'+
+      '<td><div class="pair"><span>'+esc(o.request)+'</span><span class="minor" title="'+esc(o.order)+'">'+esc(o.order)+'</span></div></td>'+
+      '<td><div class="pair"><strong title="'+esc(dest)+'">'+esc(dest)+'</strong><span class="minor" title="'+esc(sub)+'">'+esc(sub)+'</span></div></td>'+
+      '<td>'+esc(o.fraction)+'</td><td title="'+esc(o.owners_raw)+'"><span class="clip">'+esc(owners)+'</span></td>'+
+      '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+'</td>'+
+      (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'?'—':r.available)+'</td><td><div class="statusline">'+status+warning+
+      (checked?'<button type="button" class="fold" aria-label="'+(expanded?'Свернуть':'Развернуть')+' подбор · '+label+'" aria-expanded="'+!!expanded+'" data-id="'+id+'"></button>':'')+'</div></td>':'')+'</tr>'+
+      (expanded?'<tr class="inline"><td colspan="8">'+detail(o,r)+'</td></tr>':'');
+  }).join('')||'<tr><td class="blank" colspan="'+(calculated?8:6)+'">Все наряды убраны. Восстановить их можно в разделе «Выполненные».</td></tr>';
+  renderSelection();renderCompleted();renderReviews();switchPage(page);
+  scroll.scrollTop=offset;scroll.scrollLeft=left;
+  if(wasFocused)rowFor(wasFocused)?.querySelector('input')?.focus({preventScroll:true});
 }
-function detail(o,r) {
-  const picked=new Set(r.wagons.map(w=>w.number));
-  const groups=new Map();
-  for (const w of r.matching) {
+function rowFor(id){return [...$('orderRows').querySelectorAll('tr.order')].find(row=>row.dataset.id===id);}
+function detail(o,r){
+  const picked=new Set(r.wagons.map(w=>w.number)),groups=new Map();
+  for(const w of r.matching){
     const k=w.station+' · '+w.path;
     if(!groups.has(k))groups.set(k,[]);
     groups.get(k).push(w);
   }
-  const parts=[...groups].sort((a,b)=>Math.max(...b[1].map(w=>w.hours))-Math.max(...a[1].map(w=>w.hours))).map(([k,ws])=>{
-    const pathKey=JSON.stringify([o.id,k]),opened=openPaths.get(pathKey)??ws.some(w=>picked.has(w.number));
-    return '<details class="group" data-path="'+esc(pathKey)+'" '+(opened?'open':'')+'><summary>'+esc(k)+'<span class="right">'+ws.filter(w=>picked.has(w.number)).length+' в подборке / '+ws.length+' кандидатов</span></summary>'+
-    '<table><thead><tr><th>Вагон</th><th>Собственник</th><th>Простой, ч</th><th>Состояние</th><th>Подбор</th></tr></thead><tbody>'+
-    ws.map(w=>'<tr><td>'+esc(w.number)+'</td><td>'+esc(w.owner)+'</td><td>'+w.hours+'</td><td>'+esc(w.cargo)+'</td><td>'+(picked.has(w.number)?'✓':'—')+'</td></tr>').join('')+
-    '</tbody></table></details>';
+  const parts=[...groups].sort((a,b)=>b[1][0].hours-a[1][0].hours).map(([k,ws])=>{
+    const pathKey=JSON.stringify([o.id,k]),opened=openPaths.get(pathKey)??false;
+    const count=ws.filter(w=>picked.has(w.number)).length;
+    const owners=[...new Set(ws.map(w=>w.owner))].join(', ');
+    return '<details class="group" data-path="'+esc(pathKey)+'" '+(opened?'open':'')+'><summary><strong>'+esc(k)+'</strong><span class="pathowners">'+esc(owners)+'</span>'+
+      '<span>до '+ws[0].hours+' ч</span><span class="pickcount"><b>'+count+'</b> из '+ws.length+' в подборке</span></summary>'+
+      '<table class="wagons"><thead><tr><th>Вагон</th><th>Собственник</th><th>Простой, ч</th><th>Состояние</th><th>Подбор</th></tr></thead><tbody>'+
+      ws.map(w=>'<tr><td>'+esc(w.number)+'</td><td>'+esc(w.owner)+'</td><td>'+w.hours+'</td><td>'+esc(w.cargo)+'</td><td>'+(picked.has(w.number)?'<span class="picked">✓ В подборке</span>':'—')+'</td></tr>').join('')+
+      '</tbody></table></details>';
   }).join('');
   const additional=r.possible_pct==null?0:Math.max(0,r.possible_pct-r.current_pct);
-  const open=openDetails.get(o.id)??selected.size===1;
-  const notices=[...r.issues,...(r.notices||[])];
-  const q=r.innovation;
-  const quotaText=q?(q.onlyUniversal||!q.limit?'Иннов. ФГК: не брать':'Иннов. ФГК: лимит '+q.limit+' на станцию · назначено '+q.occupied+' · остаток до подбора '+q.remaining):'';
-  const ownerCapText=r.ownerCaps?.length&&r.state!=='complete'?'Лимиты подбора: '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
-  const checks=(ownerCapText?'<p class="detail-note">'+esc(ownerCapText)+'</p>':'')+(quotaText?'<p class="detail-note">'+esc(quotaText)+'</p>':'')+(o.note?'<p class="detail-note">'+esc(o.note)+'</p>':'')+
-    (notices.length?'<ul class="warning detail-warnings">'+notices.map(i=>'<li>'+esc(i)+'</li>').join('')+'</ul>':'')+
+  const notices=[...r.issues,...r.notices],q=r.innovation;
+  const quotaText=q?(q.onlyUniversal||!q.limit?'Инновационные ФГК исключены':'Инновационные ФГК · лимит '+q.limit+' на станцию · назначено '+q.occupied+' · остаток до подбора '+q.remaining):'';
+  const capText=r.ownerCaps?.length&&r.state!=='complete'?'Подбор / лимит   '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
+  const meta=[o.order,o.railway,o.load_date,o.owners_raw,o.note].filter(Boolean);
+  const checks='<p class="conditions">'+meta.map(esc).join(' · ')+'</p>'+
+    [capText,quotaText].filter(Boolean).map(x=>'<p class="limit">'+esc(x)+'</p>').join('')+
+    (notices.length?'<div class="warnings">'+notices.map(i=>'<span>'+esc(i)+'</span>').join('')+
+     (result.reviews.some(g=>g.options.some(x=>x.ids.includes(o.id)))?'<button class="subtle to-review" type="button">Сверить группы</button>':'')+'</div>':'')+
     (holds.has(o.id)?'<button class="secondary release" data-id="'+esc(o.id)+'">Подтвердить повторный подбор</button>':'')+
-    (o.complex?'<div class="review-row"><label>Сверенные собственники (через +)<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc((reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div><p class="mini muted">Перед подтверждением проверьте исходные количества, уже оборудованные вагоны и особые условия. Распознанные количества собственников и лимиты инновационных ФГК учитываются автоматически. Остальные условия сверяйте вручную.</p>':'');
-  return '<article class="detail-card '+r.state+'" data-order="'+esc(o.id)+'"><header class="detail-head"><div><h3>'+esc(matchedDestination(o,result.resolved))+' · '+esc(o.fraction)+'</h3><p>Заявка '+esc(o.request)+' · '+esc(o.order)+' · '+esc(o.owners_raw)+'</p></div><span class="state">'+stateLabels[r.state]+'</span></header>'+
-    '<div class="detail-numbers"><div><small>Собрано</small><b>'+r.assigned+' / '+o.quantity+'</b></div><div><small>Подбор</small><b>'+r.proposed+'</b></div><div><small>Возможно</small><b>'+pct(r.possible_pct)+'</b></div><div class="'+(r.deficit>0?'deficit':'')+'"><small>Дефицит</small><b>'+(r.deficit??'—')+'</b></div></div>'+
-    '<div class="progress" role="img" aria-label="Собрано '+esc(pct(r.current_pct))+', возможно '+esc(pct(r.possible_pct))+'"><span class="done" style="width:'+r.current_pct+'%"></span><span class="planned" style="width:'+additional+'%"></span></div>'+
-    (checks?'<div class="detail-checks">'+checks+'</div>':'')+
-    (parts?'<details class="detail-expand" data-order="'+esc(o.id)+'" '+(open?'open':'')+'><summary><span>Вагоны по путям ('+groups.size+')</span><span class="right">'+r.proposed+' в подборке / '+r.available+' доступно</span></summary><div class="detail-paths">'+parts+'</div></details>':'<p class="detail-no-wagons">'+(r.state==='complete'?'Наряд собран, дополнительный подбор не нужен':'Нет подходящих порожних вагонов')+'</p>')+
-    '</article>';
+    (o.complex?'<div class="review-row"><label>Собственники через +<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc(ownerDrafts.get(o.id)??(reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div>':'');
+  return '<section class="detail" aria-label="Подбор по заявке '+esc(o.request)+'">'+
+    '<div class="summaryline"><span>Собрано <b>'+r.assigned+' / '+o.quantity+'</b></span><span>В подборке <b>'+r.proposed+'</b></span>'+
+    '<span>Дефицит <b class="'+(r.deficit>0?'deficit':'')+'">'+(r.deficit??'—')+'</b></span>'+
+    '<div class="progress" role="img" aria-label="Собрано '+esc(pct(r.current_pct))+', возможно '+esc(pct(r.possible_pct))+'"><i style="width:'+r.current_pct+'%"></i><i style="width:'+additional+'%"></i></div>'+
+    '<b>'+pct(r.possible_pct)+'</b></div>'+checks+
+    (parts?'<div class="paths">'+parts+'</div>':r.state==='short'?'<p class="conditions">Нет подходящих порожних вагонов</p>':'')+'</section>';
 }
 function renderReviews() {
-  if(!planStarted||!result){$('reviewArea').innerHTML='';return;}
+  if(!planStarted||!result){
+    $('reviewCount').textContent='0';$('reviewTab').classList.remove('pending');
+    $('reviewArea').innerHTML='<p class="blank">Сверка групп доступна после расчёта</p>';return;
+  }
   const keepOpen=$('matchedGroups')?.open;
   const renderGroup=g=>{
     const groupName=formatGroupDirection(g.direction);
@@ -245,15 +297,61 @@ function renderReviews() {
       '<option value="__ignore__" '+(g.chosen==='__ignore__'?'selected':'')+'>Не относится к разнарядке</option></select>'+
       (g.reason?'<span class="match-warning">'+esc(g.reason)+'</span>':'')+'</div></div>';
   };
-  $('reviewArea').innerHTML=(result.reviews.length?'<details class="review-box compact-review" open><summary>Сверка групп ('+result.reviews.length+')</summary><div class="match-list">'+result.reviews.map(renderGroup).join('')+'</div></details>':'')+
-    (result.resolved.length?'<details id="matchedGroups" class="review-box compact-review" '+(keepOpen?'open':'')+'><summary>Сопоставленные группы ('+result.resolved.length+')</summary><div class="match-list">'+result.resolved.map(renderGroup).join('')+'</div></details>':'');
+  // Count each unmatched group once. Owner checks and holds are separate tasks.
+  const grouped=new Set(result.reviews.flatMap(g=>g.options.flatMap(x=>x.ids)));
+  const checks=result.rows.filter(r=>r.notices.length||r.issues.length&&(!grouped.has(r.id)||r.issues.length>1));
+  const count=result.reviews.length+checks.length;
+  $('reviewCount').textContent=count;
+  $('reviewTab').classList.toggle('pending',count>0);
+  $('reviewTab').title='Группы без сопоставления и наряды с замечаниями';
+  const reviewOrders=checks.map(r=>{
+    const o=dispatch.orders.find(o=>o.id===r.id);
+    return '<div class="list-row"><div><strong>'+esc(matchedDestination(o,result.resolved))+' · № '+esc(o.request)+' · '+esc(o.order)+'</strong><span class="sub">'+esc([...r.issues,...r.notices].join(' '))+'</span></div>'+
+      '<button class="secondary locate" type="button" data-id="'+esc(o.id)+'">К наряду</button></div>';
+  }).join('');
+  $('reviewArea').innerHTML=(reviewOrders?'<h2 class="section-title">Проверить наряды</h2>'+reviewOrders:'')+
+    (result.reviews.length?'<h2 class="section-title">Сопоставить группы</h2>'+result.reviews.map(renderGroup).join(''):'')+
+    (!count?'<p class="blank">Нет замечаний для сверки</p>':'')+
+    (result.resolved.length?'<details id="matchedGroups" '+(keepOpen?'open':'')+'><summary>Сопоставленные группы <span>'+result.resolved.length+'</span></summary>'+result.resolved.map(renderGroup).join('')+'</details>':'');
 }
+for(const name of tabs)$(name+'Tab').addEventListener('click',()=>switchPage(name));
+$('showNotes').addEventListener('click',()=>$('notesDialog').showModal());
+$('closeNotes').addEventListener('click',()=>$('notesDialog').close());
+$('notesDialog').addEventListener('click',e=>{
+  if(e.target!==$('notesDialog'))return;
+  const r=e.target.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)e.target.close();
+});
+$('reviewArea').addEventListener('click',async e=>{
+  const btn=e.target.closest('.locate');
+  if(!btn)return;
+  const id=btn.dataset.id;
+  selected.add(id);openDetails.set(id,true);switchPage('orders');await recalc();
+  const row=rowFor(id);
+  row?.scrollIntoView({block:'start',inline:'nearest'});
+  row?.querySelector('input')?.focus({preventScroll:true});
+});
 $('ordersInput').addEventListener('change',e=>importFile('orders',e.target.files[0]));
 $('reportInput').addEventListener('change',e=>importFile('wagons',e.target.files[0]));
 $('orderRows').addEventListener('change',e=>{if(e.target.matches('input[type=checkbox]'))toggle(e.target.dataset.id,e.target.checked);});
-$('orderRows').addEventListener('click',e=>{if(e.target.closest('input,button'))return;const row=e.target.closest('tr[data-id]');if(row)toggle(row.dataset.id,!selected.has(row.dataset.id));});
+$('orderRows').addEventListener('input',e=>{if(e.target.matches('.ownerInput'))ownerDrafts.set(e.target.dataset.id,e.target.value);});
+$('orderRows').addEventListener('click',e=>{
+  const fold=e.target.closest('.fold');
+  if(fold){
+    const id=fold.dataset.id;
+    openDetails.set(id,fold.getAttribute('aria-expanded')!=='true');
+    render();reveal(id);rowFor(id)?.querySelector('.fold')?.focus({preventScroll:true});return;
+  }
+  if(e.target.closest('input,button'))return;
+  const row=e.target.closest('tr.order');
+  if(row)toggle(row.dataset.id,!selected.has(row.dataset.id));
+});
 $('completedRows').addEventListener('click',e=>{const button=e.target.closest('.restore-order');if(button)restoreOrder(button.dataset.id);});
-$('selectAll').addEventListener('change',e=>{selected=new Set(e.target.checked?activeOrders().map(o=>o.id):[]); renderSelection();recalc();});
+$('selectAll').addEventListener('change',e=>{
+  if(e.target.checked)for(const o of activeOrders())if(!selected.has(o.id))openDetails.set(o.id,false);
+  selected=new Set(e.target.checked?activeOrders().map(o=>o.id):[]);
+  renderSelection();recalc();
+});
 $('clear').addEventListener('click',()=>{selected.clear();renderSelection();recalc();});
 $('removeCompleted').addEventListener('click',archiveSelected);
 $('startCalculation').addEventListener('click',()=>{if(!dispatch||!report||planStarted||selected.size)return;planStarted=true;recalc();});
@@ -273,16 +371,15 @@ $('reviewArea').addEventListener('change',e=>{
   }
   recalc();
 });
-$('details').addEventListener('click',e=>{
+$('orderRows').addEventListener('click',e=>{
   const pathSummary=e.target.closest('.group > summary');
   if(pathSummary){const el=pathSummary.parentElement;openPaths.set(el.dataset.path,!el.open);return;}
-  const orderSummary=e.target.closest('.detail-expand > summary');
-  if(orderSummary){const el=orderSummary.parentElement;openDetails.set(el.dataset.order,!el.open);return;}
+  if(e.target.closest('.to-review')){switchPage('review');$('reviewArea').scrollTop=0;return;}
   if(e.target.matches('.confirmOwners')) {
     const id=e.target.dataset.id, input=[...document.querySelectorAll('.ownerInput')].find(x=>x.dataset.id===id);
     const names=input.value.split('+').map(x=>x.trim()).filter(Boolean);
     if(!names.length){notify('Укажите собственников.',true);return;}
-    reviewed[id]=names;recalc();
+    ownerDrafts.delete(id);reviewed[id]=names;notify('');recalc();
   }
   if(e.target.matches('.release')) {
     holds.delete(e.target.dataset.id);recalc();

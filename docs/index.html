@@ -5,39 +5,84 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Подбор вагонов</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="./style.css?v=20261219-detail4">
+<link rel="stylesheet" href="./style.css?v=20261219-compact5">
 <script src="./vendor/sax.js" defer></script>
-<script type="module" src="./app.js?v=20261219-caps1"></script>
+<script type="module" src="./app.js?v=20261219-compact5"></script>
 </head>
 <body>
-<header class="topbar"><div class="brand"><span class="logo" aria-hidden="true">▤</span><h1>Подбор вагонов</h1></div><span class="local"><i></i> Обработка в браузере</span></header>
+<header class="topbar">
+  <div class="brand"><div class="mark" aria-hidden="true"><i></i></div><h1>Подбор вагонов</h1></div>
+  <div id="fileBar"></div>
+  <span class="local"><i></i>Обработка в браузере</span>
+</header>
 <main>
-<section class="imports" aria-label="Загрузка исходных документов">
- <label class="upload"><span class="file-icon" aria-hidden="true">X</span><span class="uploadtext"><strong>Разнарядка</strong><small id="ordersFile">ODS или Excel</small></span><input id="ordersInput" type="file" accept=".ods,.xlsx,.xlsm"><span class="action">Загрузить</span></label>
- <label class="upload"><span class="file-icon pdf" aria-hidden="true">PDF</span><span class="uploadtext"><strong>Простой вагонов</strong><small id="reportFile">PDF</small></span><input id="reportInput" type="file" accept=".pdf"><span class="action">Загрузить</span></label>
-</section>
 <div id="alert" role="status" aria-live="polite" hidden></div>
-<section id="empty" class="empty">
- <div class="empty-icon" aria-hidden="true">▤</div><h2>Загрузите разнарядку</h2>
- <p>Уберите выполненные заявки перед расчётом по PDF-отчёту.</p>
+<section id="empty" aria-labelledby="welcome">
+  <div class="start">
+    <h2 id="welcome">Загрузка документов</h2>
+    <p id="firstHint">Сначала выберите разнарядку. Перед расчётом можно убрать выполненные заявки.</p>
+    <div class="imports" id="imports">
+      <label class="upload" id="ordersUpload">
+        <span class="file-icon" aria-hidden="true">X</span>
+        <span class="uploadtext"><strong>Разнарядка</strong><small id="ordersFile">Excel или ODS</small></span>
+        <input id="ordersInput" type="file" aria-label="Загрузить разнарядку" accept=".ods,.xlsx,.xlsm">
+        <span class="action" id="ordersAction">Выбрать файл</span>
+      </label>
+      <label class="upload report" id="reportUpload">
+        <span class="file-icon" aria-hidden="true">PDF</span>
+        <span class="uploadtext"><strong>Простой вагонов</strong><small id="reportFile">Отчёт в PDF</small></span>
+        <input id="reportInput" type="file" aria-label="Загрузить отчёт простоя" accept=".pdf">
+        <span class="action" id="reportAction">Выбрать файл</span>
+      </label>
+    </div>
+    <p class="privacy"><i aria-hidden="true"></i>Файлы обрабатываются на этом компьютере</p>
+  </div>
 </section>
-<section id="workspace" hidden>
- <div class="heading"><div><h2>Разнарядка</h2><p id="subtitle"></p></div><div class="metrics" id="metrics"></div></div>
- <div id="notesArea"></div>
- <p id="preparationHint" class="preparation-hint" hidden></p>
- <div class="table-wrap">
-   <table id="orders"><thead><tr>
-      <th class="check"><input aria-label="Выбрать все наряды" id="selectAll" type="checkbox"></th>
-      <th>№ заявки / наряда</th><th>Направление</th><th>Фракция</th><th>Собственники</th>
-      <th class="numeric">Нужно</th><th id="assignedHead" class="numeric" hidden>Собрано</th><th id="availableHead" class="numeric" hidden>Доступно</th>
-      <th id="possibleHead" hidden>Возможно</th>
-   </tr></thead><tbody id="orderRows"></tbody></table>
- </div>
- <div class="table-footer"><span id="selectionText"></span><div class="table-actions"><button id="removeCompleted" type="button" class="secondary" disabled>Убрать выполненные</button><button id="clear" type="button" class="secondary" disabled>Снять выбор</button><button id="startCalculation" type="button" class="primary" hidden>Рассчитать</button></div></div>
- <details id="completedBox" class="note-box" hidden><summary id="completedSummary">Выполненные заявки</summary><div id="completedRows"></div></details>
- <div id="reviewArea"></div>
- <section id="details" aria-live="polite"></section>
+<section id="workspace" hidden aria-label="Рабочая разнарядка">
+  <div class="meta">
+    <div id="subtitle"></div>
+    <div id="metrics"></div>
+    <button class="notes-button" id="showNotes" type="button" aria-haspopup="dialog" hidden>Указания <span id="notesCount"></span></button>
+  </div>
+  <div class="board">
+    <div class="toolbar">
+      <nav class="tabs" aria-label="Разделы">
+        <button id="ordersTab" aria-controls="ordersPanel" aria-pressed="true" type="button">Разнарядка <span id="ordersCount"></span></button>
+        <button id="reviewTab" aria-controls="reviewArea" aria-pressed="false" type="button">Сверка <span id="reviewCount"></span></button>
+        <button id="completedTab" aria-controls="completedBox" aria-pressed="false" type="button">Выполненные <span id="completedCount"></span></button>
+      </nav>
+      <div id="actions" class="actions">
+        <div id="selectionActions" hidden>
+          <span id="selectionText" aria-live="polite"></span>
+          <button type="button" id="clear" class="subtle">Снять выбор</button>
+          <button type="button" id="removeCompleted" class="secondary">Убрать выполненные</button>
+        </div>
+        <button id="startCalculation" type="button" class="primary" hidden>Рассчитать</button>
+      </div>
+    </div>
+    <section id="ordersPanel" aria-labelledby="ordersTab">
+      <p id="preparationHint" class="hint" hidden></p>
+      <div class="table-wrap" id="tableWrap" tabindex="0" aria-label="Таблица нарядов">
+        <table id="orders">
+          <thead><tr>
+            <th class="check"><input aria-label="Выбрать все наряды" id="selectAll" type="checkbox"></th>
+            <th class="ref">Заявка / наряд</th><th class="dest">Направление</th><th class="frac">Фракция</th><th>Собственники</th>
+            <th id="quantityHead" class="numeric qty">Нужно</th>
+            <th id="availableHead" class="numeric avail" hidden title="Подходящие вагоны для этого наряда отдельно">Доступно</th>
+            <th id="possibleHead" class="readiness" hidden title="С учётом подобранных вагонов">Готовность</th>
+          </tr></thead>
+          <tbody id="orderRows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="reviewArea" class="page" aria-labelledby="reviewTab" hidden></section>
+    <section id="completedBox" class="page" aria-labelledby="completedTab" hidden><div id="completedRows"></div></section>
+  </div>
 </section>
+<dialog id="notesDialog" aria-labelledby="notesHeading">
+  <header><h2 id="notesHeading">Указания разнарядки</h2><button class="close" type="button" id="closeNotes" aria-label="Закрыть">×</button></header>
+  <div id="notesArea"></div>
+</dialog>
 </main>
 </body>
 </html>
