@@ -271,3 +271,15 @@ dialog h2{font-size:18px}
   #selectionActions,#selectionActions button{font-size:12px}
   #selectionActions button{padding:6px 7px}
 }
+
+/* The owner warning is independent of the order's readiness colour. */
+.owner-warning{display:flex;align-items:center;gap:6px;min-width:0}
+.owner-mark{display:inline-grid;place-items:center;flex:none;width:17px;height:17px;border-radius:50%;background:#ffebbf;color:#804600;font-size:12px;font-weight:700}
+.owner-missing{font-weight:600;color:#854b06;text-decoration:underline dotted #b87827;text-underline-offset:3px}
+.owner-help{padding:9px 20px 2px;color:var(--muted);font-size:13px}
+.unmatched-owner{border-bottom:1px solid var(--light)}
+.unmatched-owner summary{padding:10px 20px;gap:10px;color:#764708}
+.unmatched-owner summary:hover{background:#fffaef}
+.unmatched-owner summary span{font-size:12px;font-weight:400;color:var(--muted);white-space:nowrap}
+.unmatched-owner summary strong{overflow-wrap:anywhere}
+.unmatched-owner .list-row{background:#f8fafc;padding-block:8px;font-size:13px}

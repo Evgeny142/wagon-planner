@@ -381,6 +381,17 @@ function matchGroups(orders,report,mappings,issues,notices,removed,previous){
   return {assigned,reviews,resolved,matches,members};
 }
 
+// Check the complete report, including already assigned and unavailable wagons.
+// An absent label is a warning only: it is not evidence that the owner is invalid.
+function unmatchedLabels(labels,reportOwners){
+  const missing=new Map();
+  for(const name of labels){
+    const k=ownerKey(name);
+    if(k&&!reportOwners.has(k)&&!missing.has(k))missing.set(k,name);
+  }
+  return [...missing.values()];
+}
+
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={}){
   const orders=[],issues=new Map(),notices=new Map(),fold=new Set(holds),selectedSet=new Set(selected),removed=new Set(completed);
   for(const raw of dispatch.orders){
@@ -400,6 +411,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
   }
   const {assigned,reviews,resolved,matches,members}=matchGroups(orders,report,mappings,issues,notices,removed,previous);
   const active=orders.filter(o=>!removed.has(o.id));
+  const reportOwners=new Set(report.wagons.map(w=>ownerKey(w.owner)).filter(Boolean));
   const limits=innovationLimits(dispatch,orders),occupied=new Map();
   // Count each already directed innovative wagon on the station, including
   // unresolved and archived groups: matching cannot create extra permission.
@@ -433,7 +445,8 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     const innovation=o.ownerKeys.has(fgk)?{limit:limits.get(d)??0,occupied:occupied.get(d)??0,remaining:quotaOf(o,quotas),onlyUniversal:onlyUniversal(o.note)}:null;
     if(innovation&&(innovation.occupied>innovation.limit||innovation.onlyUniversal&&get(assigned,id).some(w=>innovativeOwner(w.owner))))push(notices,id,'В отчёте уже есть инновационные вагоны сверх разрешения. Проверьте оборудованные группы.');
     const ownerCaps=o.ownerLimits?.entries?.map(e=>({label:e.label,limit:ownerCap(o,e.key),picked:proposed.filter(w=>ownerKey(w.owner)===e.key).length}))??null;
-    return {id,assigned:actual,available:individuallyAvailable.length,proposed:proposed.length,innovation,ownerCaps,current_pct:Math.round(1000*actual/o.quantity)/10,
+    const unmatchedOwners=unmatchedLabels(reviewed[id]??o.owners,reportOwners);
+    return {id,unmatchedOwners,assigned:actual,available:individuallyAvailable.length,proposed:proposed.length,innovation,ownerCaps,current_pct:Math.round(1000*actual/o.quantity)/10,
       possible_pct:problem.length?null:Math.round(1000*possible/o.quantity)/10,deficit:problem.length?null:Math.max(0,o.quantity-possible),
       state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
       issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],wagons:selected?proposed:[],matching:selected?c:[]};
