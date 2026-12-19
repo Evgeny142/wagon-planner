@@ -6,7 +6,13 @@ const ownerToken=v=>key(v).replace(/[\s.]+/gu,'');
 // original label for display and the type check, but unify FGK ownership.
 const fgkInnov=/^фгка[гк]иннов(?:ац(?:ионн[а-я]*)?)?$/u;
 export const innovativeOwner=v=>fgkInnov.test(ownerToken(v));
-export const ownerKey=v=>innovativeOwner(v)||/^фгка[гк]$/u.test(ownerToken(v))?'фгкаг':ownerToken(v);
+export function ownerKey(v){
+  const token=ownerToken(v);
+  if(innovativeOwner(v)||/^фгка[гк]$/u.test(token))return 'фгкаг';
+  // Abbreviation in the dispatch and full label in the PDF, confirmed by operator.
+  if(token==='тлрус'||token==='транлогрус')return 'транлогрус';
+  return token;
+}
 export const onlyUniversal=v=>/только\s+универсальн[а-я]*|иннов[а-я.]*\s*(?:вагон[а-я.]*\s*)?(?:не\s+(?:брать|берем|грузить|грузим|допуск[а-я]*)|запрещ[а-я]*)|(?:не\s+(?:брать|берем|грузить|грузим|допуск[а-я]*)|запрещ[а-я]*)\s+иннов[а-я.]*|без\s+иннов[а-я.]*/u.test(key(v));
 export const directionKey=v=>key(v).replace(/\s*\(\s*\d+\s*\)\s*$/u,'').trim();
 export function fractionKey(v){

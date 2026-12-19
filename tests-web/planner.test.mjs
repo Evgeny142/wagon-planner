@@ -224,3 +224,27 @@ test('quota above already equipped wagons is reported but more innovations never
   const r=plan(os,ws,['a'],{notes:[quota('Тобольск',0)]}).rows[0];
   assert.equal(r.assigned,1);assert.ok(r.notices.some(s=>s.includes('сверх разрешения')));assert.deepEqual(r.wagons.map(w=>w.owner),[fgk]);
 });
+
+test('TL RUS and TranLogRUS match across dispatch and PDF, preserving strict other ownership',()=>{
+  assert.equal(ownerKey('ТЛ РУС'),ownerKey('ТранЛогРУС'));
+  assert.equal(ownerKey('Т.Л. Рус'),ownerKey('ТранЛогРУС'));
+  assert.notEqual(ownerKey('ТСК Логистика'),ownerKey('ТЛ РУС'));
+  const o=order('a',2,['ТЛ РУС'],'Тобольск');
+  const ws=[wagon(1,'ТранЛогРУС',30,'ТОБОЛЬСК(1)','Щ5/20'),wagon(2,'ТранЛогРУС',20),wagon(3,'ТСК Логистика',1000)];
+  const r=plan([o],ws,['a']).rows[0];
+  assert.equal(r.assigned,1);
+  assert.equal(r.available,1);
+  assert.equal(r.wagons[0].number,'00000002');
+  assert.equal(r.possible_pct,100);
+});
+test('confirmed composite dispatch counts all 68 equipped wagons including alternate owner label',()=>{
+  const {owners,complex}=ownerParts('49ваг. оборудовано + 19: 9 СНК ХОЛДИНГ (в подходе) + 6 ТЛ РУС + 4 Кузбтранцем (долгостои)');
+  const o={...order('a',68,owners,'Тобольск','БХ'),complex};
+  let n=0;
+  const ws=[...Array.from({length:49},()=>wagon(++n,'СНК Холдинг',30,'ТОБОЛЬСК(1)','БХ')),...Array.from({length:13},()=>wagon(++n,'ТранЛогРУС',30,'ТОБОЛЬСК(1)','БХ')),...Array.from({length:6},()=>wagon(++n,'Кузбтранцем',30,'ТОБОЛЬСК(1)','БХ')),wagon(++n,'ТранЛогРУС',20)];
+  const r=plan([o],ws,['a'],{reviewed:{a:owners}}).rows[0];
+  assert.equal(r.assigned,68);
+  assert.equal(r.proposed,0);
+  assert.equal(r.possible_pct,100);
+  assert.equal(r.state,'complete');
+});

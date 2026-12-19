@@ -1,4 +1,4 @@
-import {key,ownerKey,directionKey,fractionKey,innovativeOwner,onlyUniversal} from './importers.mjs?v=20261219-innov1';
+import {key,ownerKey,directionKey,fractionKey,innovativeOwner,onlyUniversal} from './importers.mjs?v=20261219-owner2';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 const older=(a,b)=>b.hours-a.hours||a.number.localeCompare(b.number);
