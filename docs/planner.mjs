@@ -1,4 +1,4 @@
-import {key,ownerKey,directionKey,fractionKey,innovativeOwner,onlyUniversal,ownerLimits} from './importers.mjs?v=20261219-caps1';
+import {key,ownerKey,directionKey,fractionKey,innovativeOwner,onlyUniversal,ownerLimits,orderTiming} from './importers.mjs?v=20261219-schedule7';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 const older=(a,b)=>b.hours-a.hours||a.number.localeCompare(b.number);
@@ -392,10 +392,60 @@ function unmatchedLabels(labels,reportOwners){
   return [...missing.values()];
 }
 
+// The PDF often omits the year. Use the closest calendar occurrence to
+// the dispatch, never the workstation clock (the PDF can be a saved snapshot).
+function calendarDay(day,month,year){
+  if(!(year>=1000&&year<=9999&&month>=1&&month<=12&&day>=1&&day<=31))return null;
+  const t=Date.UTC(year,month-1,day);
+  return new Date(t).getUTCMonth()===month-1?t:null;
+}
+function nearYear(day,month,anchor){
+  const year=new Date(anchor).getUTCFullYear();
+  return [year,year-1,year+1].sort((a,b)=>Math.abs(Date.UTC(a,month-1,day)-anchor)-Math.abs(Date.UTC(b,month-1,day)-anchor))[0];
+}
+function reportDay(dispatch,report){
+  const stamp=key(report.stamp);
+  const months='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
+  const long=stamp.match(/(?:^|\s)(\d{1,2})\s+([а-я]+)(?:\s+(\d{4})(?!\d))?/u);
+  const numeric=stamp.match(/(?:^|\s)(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?(?!\d)/u);
+  if(!numeric&&!long)return null;
+  const [,d,m,y]=numeric||long;
+  const month=numeric?Number(m):months.indexOf(m)+1;
+  if(y)return calendarDay(+d,month,+y);
+  const ref=dispatch.dates?.join(' ').match(/(\d{1,2})[./](\d{1,2})[./](\d{4})/u);
+  const anchor=ref?calendarDay(+ref[1],+ref[2],+ref[3]):null;
+  return anchor==null?null:calendarDay(+d,month,nearYear(+d,month,anchor));
+}
+function dateStatus(timing,day){
+  if(!timing.strictLabel)return '';
+  if(day==null||!timing.window)return 'unknown';
+  const [d1,m1,y1,d2,m2,y2]=timing.window;
+  const crossesYear=m1>m2?1:0;
+  const endYear=y2??(y1?y1+crossesYear:nearYear(d2,m2,day));
+  const start=calendarDay(d1??d2,m1??m2,y1??endYear-crossesYear);
+  const end=calendarDay(d2,m2,endYear);
+  if(start==null||end==null||start>end)return 'unknown';
+  return day<start?'early':day>end?'late':day===end?'last':'active';
+}
+
+// A proposal never opens the next queue. Only confirmed group assignments
+// and the operator's completed list count, even when all rows are selected.
+function waitingFor(o,pending){
+  if(!o.timing.queue)return null;
+  const first=pending.find(p=>p.timing.queue<o.timing.queue&&key(p.kind)===key(o.kind)&&
+    [...o.ownerKeys].some(k=>p.ownerKeys.has(k)));
+  return first||null;
+}
+
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={}){
+  const day=reportDay(dispatch,report);
   const orders=[],issues=new Map(),notices=new Map(),fold=new Set(holds),selectedSet=new Set(selected),removed=new Set(completed);
   for(const raw of dispatch.orders){
     const o={...raw,reviewedOwners:Object.hasOwn(reviewed,raw.id),ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean)),ownerLimits:ownerLimits(raw.owners_raw,raw.quantity)};
+    o.timing=raw.timing??orderTiming(raw);
+    o.dateStatus=dateStatus(o.timing,day);
+    o.priority=o.timing.queue||(raw.priority>0&&raw.priority<4?raw.priority:100);
+    if(o.dateStatus==='last'||o.dateStatus==='active')o.priority-=1000;
     if(o.ownerLimits?.mode==='unresolved'){
       push(issues,o.id,'Не удалось однозначно прочитать количества по собственникам. Проверьте исходную разнарядку.');o.pickCaps=new Map();
     }else if(o.ownerLimits){
@@ -433,22 +483,33 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     if(o.ownerLimits.mode==='additional'&&get(assigned,o.id).length<o.ownerLimits.prepared)
       push(notices,o.id,'В отчёте собрано меньше первоначально оборудованного объёма. Подбор ограничен указанными количествами.');
   }
-  const candidates=new Map(active.map(o=>[o.id,remaining.get(o.id)?report.wagons.filter(w=>ownerCap(o,ownerKey(w.owner))>0&&available(w,o,dispatch.outstay_allowed,quotaOf(o,quotas))).sort(older):[]]));
-  const selectedOrders=active.filter(o=>selectedSet.has(o.id)&&!get(issues,o.id).length&&remaining.get(o.id));
+  const pending=active.filter(o=>o.timing.queue&&remaining.get(o.id)).sort((a,b)=>a.timing.queue-b.timing.queue);
+  for(const o of active){
+    if(!remaining.get(o.id))continue;
+    const label=o.timing.strictLabel;
+    if(o.dateStatus==='early')push(notices,o.id,label+'. По дате PDF срок ещё не наступил. Подбор доступен заранее.');
+    if(o.dateStatus==='late')push(notices,o.id,label+'. По дате PDF срок прошёл. Подбор остаётся доступным.');
+    if(o.dateStatus==='unknown')push(notices,o.id,'Не удалось проверить строгую дату. Сверьте примечание и дату PDF. Подбор остаётся доступным.');
+    const first=waitingFor(o,pending);
+    if(first)o.waiting={queue:first.timing.queueLabel,destination:matchedDestination(first,resolved),
+      request:first.request,assigned:get(assigned,first.id).length,quantity:first.quantity};
+  }
+  const candidates=new Map(active.map(o=>[o.id,remaining.get(o.id)&&!o.waiting?report.wagons.filter(w=>ownerCap(o,ownerKey(w.owner))>0&&available(w,o,dispatch.outstay_allowed,quotaOf(o,quotas))).sort(older):[]]));
+  const selectedOrders=active.filter(o=>selectedSet.has(o.id)&&!o.waiting&&!get(issues,o.id).length&&remaining.get(o.id));
   const allocation=optimal(selectedOrders,candidates,remaining,quotas);
   const rows=active.map(o=>{
     const id=o.id,actual=get(assigned,id).length,c=candidates.get(id),problem=get(issues,id),selected=selectedSet.has(id);
     const individuallyAvailable=capped(o,c,quotas);
-    const proposed=selected?get(allocation,id):!problem.length?individuallyAvailable.slice(0,remaining.get(id)):[];
+    const proposed=o.waiting?[]:selected?get(allocation,id):!problem.length?individuallyAvailable.slice(0,remaining.get(id)):[];
     const possible=actual+proposed.length;
     const d=quotaStation(o.destination);
     const innovation=o.ownerKeys.has(fgk)?{limit:limits.get(d)??0,occupied:occupied.get(d)??0,remaining:quotaOf(o,quotas),onlyUniversal:onlyUniversal(o.note)}:null;
     if(innovation&&(innovation.occupied>innovation.limit||innovation.onlyUniversal&&get(assigned,id).some(w=>innovativeOwner(w.owner))))push(notices,id,'В отчёте уже есть инновационные вагоны сверх разрешения. Проверьте оборудованные группы.');
     const ownerCaps=o.ownerLimits?.entries?.map(e=>({label:e.label,limit:ownerCap(o,e.key),picked:proposed.filter(w=>ownerKey(w.owner)===e.key).length}))??null;
     const unmatchedOwners=unmatchedLabels(reviewed[id]??o.owners,reportOwners);
-    return {id,unmatchedOwners,assigned:actual,available:individuallyAvailable.length,proposed:proposed.length,innovation,ownerCaps,current_pct:Math.round(1000*actual/o.quantity)/10,
-      possible_pct:problem.length?null:Math.round(1000*possible/o.quantity)/10,deficit:problem.length?null:Math.max(0,o.quantity-possible),
-      state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
+    return {id,dateStatus:o.dateStatus,waiting:o.waiting??null,unmatchedOwners,assigned:actual,available:individuallyAvailable.length,proposed:proposed.length,innovation,ownerCaps,current_pct:Math.round(1000*actual/o.quantity)/10,
+      possible_pct:problem.length||o.waiting?null:Math.round(1000*possible/o.quantity)/10,deficit:problem.length||o.waiting?null:Math.max(0,o.quantity-possible),
+      state:problem.length?'review':o.waiting?'waiting':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
       issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],wagons:selected?proposed:[],matching:selected?c:[]};
   });
   return {rows,reviews,resolved,matches,members,report_count:report.wagons.length,empty_count:report.wagons.filter(w=>key(w.cargo)==='порож'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length,

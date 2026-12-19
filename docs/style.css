@@ -283,3 +283,11 @@ dialog h2{font-size:18px}
 .unmatched-owner summary span{font-size:12px;font-weight:400;color:var(--muted);white-space:nowrap}
 .unmatched-owner summary strong{overflow-wrap:anywhere}
 .unmatched-owner .list-row{background:#f8fafc;padding-block:8px;font-size:13px}
+
+.timing{display:flex;flex-wrap:wrap;gap:4px;font-size:12px;line-height:1.35;font-weight:600}
+.pair:has(.timing){flex-wrap:wrap;row-gap:2px}
+.queue,.deadline{border-radius:4px;padding:1px 5px}
+.queue{background:#e2edfb;color:#204e85}
+.deadline{background:#fff0cd;color:#794100}
+.deadline.last,.deadline.late,.deadline.unknown{background:#fce5e1;color:#982c25}
+.waiting{--accent:#758ba3;--tone:#39536d;--fill:#e9eff6}

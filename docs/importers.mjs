@@ -116,7 +116,23 @@ export function zipReader(data){
   }
   return {get,has:name=>entries.has(name)};
 }
-function orderRank(note){const s=key(note);if(s.includes('строго'))return 0;const m=s.match(/(?:^|\s)(i{1,3}|[123])\s*очеред/u);return m?({i:1,ii:2,iii:3,'1':1,'2':2,'3':3})[m[1]]:4;}
+// Queue and strict window are independent, even when both occur in one note.
+export function orderTiming(o){
+  const note=key(o.note).replace(/№/gu,'#').normalize('NFKC').toLowerCase();
+  const roman=['','i','ii','iii','iv','v','vi','vii','viii','ix','x'];
+  const token=note.match(/(?:^|[^\p{L}\d])([ivx]+|[1-9]\d?)(?:\s*[-–]?\s*(?:я|ая|й|ой))?\s*очередь(?!\p{L})/u)?.[1]
+    ??note.match(/(?:^|[^\p{L}])очередь\s*[:№#]?\s*([ivx]+|[1-9]\d?)(?![\p{L}\d])/u)?.[1];
+  const queue=Number(token)||Math.max(0,roman.indexOf(token));
+  const queueLabel=queue?(roman[queue]?.toUpperCase()||queue)+' очередь':'';
+  const strict=/(?:^|[^\p{L}])строго(?!\p{L})/u;
+  const line=[note,key(o.load_date)].find(s=>strict.test(s));
+  if(!line)return {queue,queueLabel};
+  const source=line.replace(strict,' ').trim();
+  const text=/\d\s*[./]\s*\d/u.test(source)?source:key(o.load_date);
+  const dates=[...text.matchAll(/(?<![\d./])(?:(\d{1,2})(?:[./](\d{1,2})(?:[./](\d{4}))?)?\s*[-–—]\s*)?(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?(?!\d|[./]\d)/gu)];
+  const window=dates.length===1&&!/(?:^|\s)(?:до|после|с|не ранее|не позднее)\s+\d/u.test(text)?dates[0]:null;
+  return {queue,queueLabel,strictLabel:window?'Строго '+window[0].replace(/\s*[-–—]\s*/gu,'–'):'Строго · сверить',window:window?.slice(1).map(n=>n==null?null:Number(n))??null};
+}
 async function getRows(data,name,saxLib){
   const z=zipReader(data), out=[];
   if(/\.ods$/iu.test(name)){
@@ -185,7 +201,7 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
       const parsed=ownerParts(row.owners_raw),limits=ownerLimits(row.owners_raw,qty);
       const owners=limits?.entries?limits.entries.map(e=>e.label):parsed.owners,complex=parsed.complex;
       if(!row.destination||!row.fraction||!owners.length||!row.kind)throw Error('Неполные данные наряда: строка '+rowno);
-      orders.push({...row,id:sheet+':'+rowno,request:req.replace(/\.0$/u,''),quantity:qty,owners,complex,section,priority:orderRank(row.note)});
+      orders.push({...row,id:sheet+':'+rowno,request:req.replace(/\.0$/u,''),quantity:qty,owners,complex,section,timing:orderTiming(row)});
     }else{
       const c=get('request');if(c){if(/\d{2}\.\d{2}\.\d{4}/u.test(c))dates.push(c);else if(/(?:вагон|долгосто|не более|заказ|иннов|только\s+универсальн)/iu.test(c))notes.push(c);else if(c.length<=100)section=c;}
       // Quota instructions may also occupy merged cells outside the request column.

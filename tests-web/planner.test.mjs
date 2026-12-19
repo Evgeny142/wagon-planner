@@ -364,3 +364,85 @@ test('owner warning follows the reviewed list without removing independent check
   const reviewed=plan(os,ws,['a'],{reviewed:{a:['А']}}).rows[0];
   assert.deepEqual(reviewed.unmatchedOwners,[]);assert.equal(reviewed.proposed,1);
 });
+
+const timed=(id,n,note,owner='А')=>({...order(id,n,[owner]),note});
+const schedule=(orders,stamp,selected=orders.map(o=>o.id),ws=[wagon(1,'А',30)])=>
+  makePlan({orders,dates:['18.12.2026']},{wagons:ws,stamp},selected).rows;
+
+test('a complete proposal never opens subsequent queues, including single selection',()=>{
+  const os=[timed('c',36,'III ОЧЕРЕДЬ'),timed('a',9,'I ОЧЕРЕДЬ'),timed('b',11,'II ОЧЕРЕДЬ')];
+  const ws=Array.from({length:60},(_,k)=>wagon(k+1,'А',k+1));
+  for(const selection of [[],['b'],['c'],['a','b','c']]){
+    const r=plan(os,ws,selection).rows;
+    assert.deepEqual(r.map(x=>x.proposed),[0,9,0]);
+    assert.deepEqual(r.map(x=>x.state),['waiting','possible','waiting']);
+    assert.equal(r[0].waiting.queue,'I очередь');
+    assert.equal(r[2].waiting.quantity,9);
+    assert.equal(r[2].possible_pct,null);
+    assert.deepEqual(r[2].matching,[]);
+    assert.deepEqual(r[2].wagons,[]);
+  }
+});
+test('partial actual group and one extra proposed wagon do not unlock the next queue',()=>{
+  const a={...timed('a',2,'1-я очередь'),destination:'Пункт Б'},b=timed('b',1,'Очередь № 2');
+  const ws=[wagon(1,'А',100,'Пункт Б','Щ5/20'),wagon(2,'А',90),wagon(3,'А',70)];
+  const r=plan([a,b],ws,['a','b']).rows;
+  assert.equal(r[0].assigned,1);assert.equal(r[1].waiting.assigned,1);
+  assert.equal(r[0].proposed,1);assert.equal(r[1].proposed,0);
+  assert.equal(plan([a,b],ws,['b'],{completed:['a']}).rows[0].proposed,1);
+  const updated=plan([a,b],[...ws,wagon(4,'А',80,'Пункт Б','Щ5/20')],['b']).rows;
+  assert.equal(updated[0].state,'complete');assert.equal(updated[1].proposed,1);
+});
+test('when two queues match the same group, only its confirmed owner row unlocks the next',()=>{
+  const os=[timed('a',1,'I очередь'),timed('b',1,'II очередь'),timed('c',1,'III очередь')];
+  const ws=[wagon(1,'А',60,'Пункт А(1)','Щ5/20'),wagon(2,'А',90)];
+  assert.equal(plan(os,ws,['b']).rows[1].proposed,0);
+  const r=plan(os,ws,['a','b','c'],{mappings:{[groupId(ws[0])]:'a'}}).rows;
+  assert.deepEqual(r.map(x=>x.state),['complete','possible','waiting']);
+  assert.equal(r[2].waiting.queue,'II очередь');
+});
+test('queues respect aliases without holding other owners, wagon types or unnumbered orders',()=>{
+  const os=[timed('a',2,'I очередь','ТЛ РУС'),timed('b',1,'II очередь','ТранЛогРУС'),timed('c',1,'II очередь','Б'),timed('d',1,'','ТЛ РУС'),{...timed('e',1,'II очередь','ТЛ РУС'),kind:'КР'}];
+  const r=plan(os,[wagon(1,'ТЛ РУС',80),wagon(2,'Б',100)],['b','c']).rows;
+  assert.deepEqual(r.map(x=>!!x.waiting),[false,true,false,false,false]);
+  assert.deepEqual(r.map(x=>x.proposed),[1,0,1,1,0]);
+});
+test('a strict date cannot bypass the queue',()=>{
+  const r=schedule([timed('a',1,'I очередь'),timed('b',1,'II очередь, строго 19/12')],'19.12.2026',['b']);
+  assert.equal(r[1].dateStatus,'last');assert.equal(r[1].state,'waiting');
+});
+test('inclusive strict dates use the PDF stamp, only a warning outside the range',()=>{
+  const os=[timed('a',1,'СТРОГО 18-19.12'),timed('b',1,'I очередь')];
+  const run=d=>schedule(os,'Простой вагонов на '+d+' декабря 06 час 49 мин');
+  assert.equal(run(17)[0].dateStatus,'early');
+  assert.equal(run(18)[0].dateStatus,'active');
+  assert.equal(run(19)[0].dateStatus,'last');
+  assert.deepEqual(run(19).map(r=>r.proposed),[1,0]);
+  assert.equal(run(20)[0].dateStatus,'late');
+  for(const day of [17,20]){
+    assert.deepEqual(run(day).map(r=>r.proposed),[0,1]);
+    const r=schedule(os,day+'.12.2026',['a'])[0];
+    assert.equal(r.proposed,1);assert.equal(r.notices.length,1);assert.deepEqual(r.issues,[]);
+  }
+});
+test('single dates and end-of-year intervals, including full explicit years',()=>{
+  const a=timed('a',1,'строго 31.12 – 02.01.2027');
+  assert.equal(schedule([a],'на 1 января 06 час')[0].dateStatus,'active');
+  assert.equal(schedule([a],'на 2 января 06 час')[0].dateStatus,'last');
+  assert.equal(schedule([a],'на 3 января 06 час')[0].dateStatus,'late');
+  assert.equal(schedule([timed('a',1,'строго 19/12')],'19.12.2026')[0].dateStatus,'last');
+});
+test('unreadable strict dates warn only, ordinary loading dates do not impose a deadline',()=>{
+  for(const note of ['строго 31.02','строго 21-19.12','строго по согласованию','строго 18.12 или 20.12']){
+    const r=schedule([timed('a',1,note)],'19.12.2026')[0];
+    assert.equal(r.dateStatus,'unknown');assert.equal(r.proposed,1);assert.equal(r.notices.length,1);
+  }
+  assert.equal(schedule([timed('a',1,'строго 18.12')],'')[0].proposed,1);
+  const ordinary={...timed('b',1,''),load_date:'на 18-19/12'};
+  assert.equal(schedule([ordinary],'20.12.2026')[0].dateStatus,'');
+  assert.equal(schedule([{...ordinary,note:'СТРОГО'}],'20.12.2026')[0].dateStatus,'late');
+});
+test('a late date does not erase the assembled group',()=>{
+  const r=schedule([timed('a',1,'СТРОГО 18.12')],'20.12.2026',['a'],[wagon(1,'А',100,'Пункт А','Щ5/20')])[0];
+  assert.equal(r.state,'complete');assert.equal(r.assigned,1);assert.deepEqual(r.notices,[]);
+});
