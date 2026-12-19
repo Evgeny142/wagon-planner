@@ -8,6 +8,7 @@ const pct = n => n == null ? '—' : new Intl.NumberFormat('ru-RU',{maximumFract
 const stateLabels = {complete:'Собран',possible:'Можно собрать',partial:'Частично',short:'Нет подборки',review:'Сверить'};
 let dispatch=null, report=null, result=null, selected=new Set(), mappings={}, reviewed={}, holds=new Set(), completed=new Set(), dispatchFingerprint=null, revision=0;
 let planStarted=false;
+const openDetails=new Map(),openPaths=new Map();
 let files={orders:'',wagons:''};
 const completionKey='wagon-planner:completed:v1';
 const activeOrders=()=>dispatch?.orders.filter(o=>!completed.has(o.id))||[];
@@ -59,7 +60,7 @@ async function importFile(kind, file) {
       dispatch=data;
       planStarted=false;
       result=null;
-      selected.clear(); mappings={}; reviewed={}; holds.clear();
+      selected.clear(); mappings={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
       saveCompleted();
     } else {
       if(report){
@@ -174,7 +175,9 @@ function render() {
       (r?'<td class="numeric">'+r.assigned+'</td><td class="numeric">'+r.available+'</td><td><span class="state">'+esc(pct(r.possible_pct))+' · '+stateLabels[r.state]+'</span></td>':'')+'</tr>';
   }).join('')||'<tr class="no-orders"><td colspan="'+(calculated?9:6)+'">Все заявки убраны из рабочей разнарядки. При необходимости восстановите их ниже.</td></tr>';
   renderSelection();
-  $('details').innerHTML=calculated&&selected.size?activeOrders().filter(o=>selected.has(o.id)).map(o=>detail(o,result.rows.find(r=>r.id===o.id))).join(''):'';
+  $('details').innerHTML=calculated&&selected.size?
+    '<div class="detail-section-head"><h2>Подбор вагонов</h2>'+(selected.size>1?'<p>В совместную подборку каждый вагон входит не более одного раза.</p>':'')+'</div>'+
+    activeOrders().filter(o=>selected.has(o.id)).map(o=>detail(o,result.rows.find(r=>r.id===o.id))).join(''):'';
   renderCompleted();
   renderReviews();
 }
@@ -186,20 +189,25 @@ function detail(o,r) {
     if(!groups.has(k))groups.set(k,[]);
     groups.get(k).push(w);
   }
-  const parts=[...groups].sort((a,b)=>Math.max(...b[1].map(w=>w.hours))-Math.max(...a[1].map(w=>w.hours))).map(([k,ws])=>
-    '<details class="group" '+(ws.some(w=>picked.has(w.number))?'open':'')+'><summary>'+esc(k)+'<span class="right">'+ws.filter(w=>picked.has(w.number)).length+' в подборке / '+ws.length+' подходит</span></summary>'+
+  const parts=[...groups].sort((a,b)=>Math.max(...b[1].map(w=>w.hours))-Math.max(...a[1].map(w=>w.hours))).map(([k,ws])=>{
+    const pathKey=JSON.stringify([o.id,k]),opened=openPaths.get(pathKey)??ws.some(w=>picked.has(w.number));
+    return '<details class="group" data-path="'+esc(pathKey)+'" '+(opened?'open':'')+'><summary>'+esc(k)+'<span class="right">'+ws.filter(w=>picked.has(w.number)).length+' в подборке / '+ws.length+' подходит</span></summary>'+
     '<table><thead><tr><th>Вагон</th><th>Собственник</th><th>Простой, ч</th><th>Состояние</th><th>Подбор</th></tr></thead><tbody>'+
     ws.map(w=>'<tr><td>'+esc(w.number)+'</td><td>'+esc(w.owner)+'</td><td>'+w.hours+'</td><td>'+esc(w.cargo)+'</td><td>'+(picked.has(w.number)?'✓':'—')+'</td></tr>').join('')+
-    '</tbody></table></details>').join('');
+    '</tbody></table></details>';
+  }).join('');
   const additional=r.possible_pct==null?0:Math.max(0,r.possible_pct-r.current_pct);
-  return '<article class="detail-card"><div class="detail-head"><div><h3>'+esc(matchedDestination(o,result.resolved))+' · '+esc(o.fraction)+'</h3><p>Заявка '+esc(o.request)+' · '+esc(o.order)+' · '+esc(o.owners_raw)+'</p></div><span class="'+r.state+'"><span class="state">'+stateLabels[r.state]+'</span></span></div>'+
-    (o.note?'<p class="mini">'+esc(o.note)+'</p>':'')+
-    '<div class="detail-numbers"><div><small>Собрано</small><b>'+r.assigned+' / '+o.quantity+'</b><small>'+pct(r.current_pct)+'</small></div><div><small>В подборке</small><b>'+r.proposed+'</b></div><div><small>Возможная комплектация</small><b>'+pct(r.possible_pct)+'</b></div><div class="deficit"><small>Дефицит</small><b>'+(r.deficit??'—')+'</b></div></div>'+
-    '<div class="progress" aria-label="Текущая и возможная комплектация"><span class="done" style="width:'+r.current_pct+'%"></span><span class="planned" style="width:'+additional+'%"></span></div>'+
-    [...r.issues,...(r.notices||[])].map(i=>'<div class="warning">'+esc(i)+'</div>').join('')+
+  const open=openDetails.get(o.id)??selected.size===1;
+  const notices=[...r.issues,...(r.notices||[])];
+  const checks=(o.note?'<p class="detail-note">'+esc(o.note)+'</p>':'')+
+    (notices.length?'<ul class="warning detail-warnings">'+notices.map(i=>'<li>'+esc(i)+'</li>').join('')+'</ul>':'')+
     (holds.has(o.id)?'<button class="secondary release" data-id="'+esc(o.id)+'">Подтвердить повторный подбор</button>':'')+
-    (o.complex?'<div class="review-row"><label>Сверенные собственники (через +)<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc((reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div><p class="mini muted">Перед подтверждением проверьте исходные количества, уже оборудованные вагоны и особые условия. Автоматически разобрать квоты из свободного текста нельзя.</p>':'')+
-    (parts?'<h4>Подходящие вагоны по путям</h4>'+(selected.size>1?'<p class="mini muted">В списках могут встречаться общие кандидаты. В совместный план каждый номер входит не более одного раза.</p>':'')+parts:'<p class="muted mini">Нет подходящих порожних вагонов в текущем отчёте.</p>')+
+    (o.complex?'<div class="review-row"><label>Сверенные собственники (через +)<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc((reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div><p class="mini muted">Перед подтверждением проверьте исходные количества, уже оборудованные вагоны и особые условия. Автоматически разобрать квоты из свободного текста нельзя.</p>':'');
+  return '<article class="detail-card '+r.state+'" data-order="'+esc(o.id)+'"><header class="detail-head"><div><h3>'+esc(matchedDestination(o,result.resolved))+' · '+esc(o.fraction)+'</h3><p>Заявка '+esc(o.request)+' · '+esc(o.order)+' · '+esc(o.owners_raw)+'</p></div><span class="state">'+stateLabels[r.state]+'</span></header>'+
+    '<div class="detail-numbers"><div><small>Собрано</small><b>'+r.assigned+' / '+o.quantity+'</b></div><div><small>Подбор</small><b>'+r.proposed+'</b></div><div><small>Возможно</small><b>'+pct(r.possible_pct)+'</b></div><div class="'+(r.deficit>0?'deficit':'')+'"><small>Дефицит</small><b>'+(r.deficit??'—')+'</b></div></div>'+
+    '<div class="progress" role="img" aria-label="Собрано '+esc(pct(r.current_pct))+', возможно '+esc(pct(r.possible_pct))+'"><span class="done" style="width:'+r.current_pct+'%"></span><span class="planned" style="width:'+additional+'%"></span></div>'+
+    (checks?'<div class="detail-checks">'+checks+'</div>':'')+
+    (parts?'<details class="detail-expand" data-order="'+esc(o.id)+'" '+(open?'open':'')+'><summary><span>Вагоны по путям ('+groups.size+')</span><span class="right">'+r.proposed+' в подборке / '+r.matching.length+' подходит</span></summary><div class="detail-paths">'+parts+'</div></details>':'<p class="detail-no-wagons">Нет подходящих порожних вагонов</p>')+
     '</article>';
 }
 function renderReviews() {
@@ -263,6 +271,10 @@ $('reviewArea').addEventListener('change',e=>{
   recalc();
 });
 $('details').addEventListener('click',e=>{
+  const pathSummary=e.target.closest('.group > summary');
+  if(pathSummary){const el=pathSummary.parentElement;openPaths.set(el.dataset.path,!el.open);return;}
+  const orderSummary=e.target.closest('.detail-expand > summary');
+  if(orderSummary){const el=orderSummary.parentElement;openDetails.set(el.dataset.order,!el.open);return;}
   if(e.target.matches('.confirmOwners')) {
     const id=e.target.dataset.id, input=[...document.querySelectorAll('.ownerInput')].find(x=>x.dataset.id===id);
     const names=input.value.split('+').map(x=>x.trim()).filter(Boolean);
