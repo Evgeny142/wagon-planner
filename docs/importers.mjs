@@ -24,6 +24,41 @@ export function ownerParts(v){
   const owners=[...new Set(raw.split(/[+;]/u).filter(x=>!/оборудован/iu.test(x)).map(x=>x.trim().replace(/^\d+\s*:\s*/u,'').replace(/^\d+\s*(?:ваг\.?\s*)?/iu,'').replace(/\s*\([^)]*\)\s*$/u,'').trim()).filter(Boolean))];
   return {owners,complex};
 }
+/** Recognize explicit owner quantities, not arbitrary numbers in free text.
+ * Additional quotas are caps on the new pick, not on the original group.
+ * Whole-order quotas describe the completed composition. */
+export function ownerLimits(value,quantity){
+  const raw=clean(value);
+  if(!/\d/u.test(raw))return null;
+  const invalid={mode:'unresolved'};
+  const parts=raw.split(/[+;]/u).map(clean);
+  if(parts.some(x=>!x))return invalid;
+  let mode='total',prepared=0;
+  const base=parts[0]?.match(/^(\d+)\s*(?:ваг(?:\.|онов|она|он)?\s*)?(?:оборудован[а-я]*|нагружен[а-я]*|погружен[а-я]*)\.?$/iu);
+  if(base){mode='additional';prepared=Number(base[1]);parts.shift();}
+  if(!parts.length||!Number.isSafeInteger(prepared)||prepared<0||prepared>quantity)return invalid;
+  const expected=quantity-prepared;
+  const header=parts[0].match(/^(\d+)\s*:\s*/u);
+  if(header){
+    if(Number(header[1])!==expected)return invalid;
+    parts[0]=parts[0].slice(header[0].length);
+  }
+  const limits=new Map();
+  for(const part of parts){
+    const m=part.match(/^(\d+)\s*(?:ваг\.\s*|ваг(?:онов|она|он)?\s+)?(.+)$/iu);
+    if(!m||/\([^)]*\d[^)]*\)/u.test(m[2]))return invalid;
+    const count=Number(m[1]),label=clean(m[2].replace(/\s*\([^)]*\)\s*$/u,''));
+    // Do not guess whether extra text or numbers are a quota expression.
+    if(!Number.isSafeInteger(count)||count<0||count>quantity||!label||/\d|[:()=<>/]|оборудован|нагружен|не более|только/iu.test(label))return invalid;
+    const k=ownerKey(label);
+    if(!k)return invalid;
+    const prev=limits.get(k);
+    limits.set(k,{key:k,label:prev?.label??label,count:(prev?.count??0)+count});
+  }
+  const entries=[...limits.values()];
+  if(entries.reduce((n,x)=>n+x.count,0)!==expected)return invalid;
+  return {mode,prepared,entries};
+}
 const MAX=30*1024*1024, TOTAL=100*1024*1024;
 function bytes(data){const b=new Uint8Array(data);if(!b.length||b.length>MAX)throw Error('Файл пуст или больше 30 МБ.');return b;}
 function xml(data,saxLib){
@@ -147,7 +182,8 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
       const q=get('quantity').replace(/\s/gu,'').replace(',','.');
       const qty=Number(q);if(!/^\d+(?:\.0+)?$/u.test(q)||!Number.isSafeInteger(qty)||qty<1||qty>10000)throw Error('Неверное количество: строка '+rowno);
       const row=Object.fromEntries(Object.keys(columns).filter(k=>!['request','quantity'].includes(k)).map(k=>[k,get(k)]));
-      const {owners,complex}=ownerParts(row.owners_raw);
+      const parsed=ownerParts(row.owners_raw),limits=ownerLimits(row.owners_raw,qty);
+      const owners=limits?.entries?limits.entries.map(e=>e.label):parsed.owners,complex=parsed.complex;
       if(!row.destination||!row.fraction||!owners.length||!row.kind)throw Error('Неполные данные наряда: строка '+rowno);
       orders.push({...row,id:sheet+':'+rowno,request:req.replace(/\.0$/u,''),quantity:qty,owners,complex,section,priority:orderRank(row.note)});
     }else{

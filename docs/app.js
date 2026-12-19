@@ -1,6 +1,6 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders, readWagons,ownerKey} from './importers.mjs?v=20261219-owner2';
-import {makePlan,reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './planner.mjs?v=20261219-owner2';
+import {readOrders, readWagons,ownerKey} from './importers.mjs?v=20261219-caps1';
+import {makePlan,reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './planner.mjs?v=20261219-caps1';
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -201,15 +201,16 @@ function detail(o,r) {
   const notices=[...r.issues,...(r.notices||[])];
   const q=r.innovation;
   const quotaText=q?(q.onlyUniversal||!q.limit?'Иннов. ФГК: не брать':'Иннов. ФГК: лимит '+q.limit+' на станцию · назначено '+q.occupied+' · остаток до подбора '+q.remaining):'';
-  const checks=(quotaText?'<p class="detail-note">'+esc(quotaText)+'</p>':'')+(o.note?'<p class="detail-note">'+esc(o.note)+'</p>':'')+
+  const ownerCapText=r.ownerCaps?.length&&r.state!=='complete'?'Лимиты подбора: '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
+  const checks=(ownerCapText?'<p class="detail-note">'+esc(ownerCapText)+'</p>':'')+(quotaText?'<p class="detail-note">'+esc(quotaText)+'</p>':'')+(o.note?'<p class="detail-note">'+esc(o.note)+'</p>':'')+
     (notices.length?'<ul class="warning detail-warnings">'+notices.map(i=>'<li>'+esc(i)+'</li>').join('')+'</ul>':'')+
     (holds.has(o.id)?'<button class="secondary release" data-id="'+esc(o.id)+'">Подтвердить повторный подбор</button>':'')+
-    (o.complex?'<div class="review-row"><label>Сверенные собственники (через +)<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc((reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div><p class="mini muted">Перед подтверждением проверьте исходные количества, уже оборудованные вагоны и особые условия. Особые условия, кроме распознанных лимитов инновационных ФГК, сверяйте вручную.</p>':'');
+    (o.complex?'<div class="review-row"><label>Сверенные собственники (через +)<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc((reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div><p class="mini muted">Перед подтверждением проверьте исходные количества, уже оборудованные вагоны и особые условия. Распознанные количества собственников и лимиты инновационных ФГК учитываются автоматически. Остальные условия сверяйте вручную.</p>':'');
   return '<article class="detail-card '+r.state+'" data-order="'+esc(o.id)+'"><header class="detail-head"><div><h3>'+esc(matchedDestination(o,result.resolved))+' · '+esc(o.fraction)+'</h3><p>Заявка '+esc(o.request)+' · '+esc(o.order)+' · '+esc(o.owners_raw)+'</p></div><span class="state">'+stateLabels[r.state]+'</span></header>'+
     '<div class="detail-numbers"><div><small>Собрано</small><b>'+r.assigned+' / '+o.quantity+'</b></div><div><small>Подбор</small><b>'+r.proposed+'</b></div><div><small>Возможно</small><b>'+pct(r.possible_pct)+'</b></div><div class="'+(r.deficit>0?'deficit':'')+'"><small>Дефицит</small><b>'+(r.deficit??'—')+'</b></div></div>'+
     '<div class="progress" role="img" aria-label="Собрано '+esc(pct(r.current_pct))+', возможно '+esc(pct(r.possible_pct))+'"><span class="done" style="width:'+r.current_pct+'%"></span><span class="planned" style="width:'+additional+'%"></span></div>'+
     (checks?'<div class="detail-checks">'+checks+'</div>':'')+
-    (parts?'<details class="detail-expand" data-order="'+esc(o.id)+'" '+(open?'open':'')+'><summary><span>Вагоны по путям ('+groups.size+')</span><span class="right">'+r.proposed+' в подборке / '+r.available+' доступно</span></summary><div class="detail-paths">'+parts+'</div></details>':'<p class="detail-no-wagons">Нет подходящих порожних вагонов</p>')+
+    (parts?'<details class="detail-expand" data-order="'+esc(o.id)+'" '+(open?'open':'')+'><summary><span>Вагоны по путям ('+groups.size+')</span><span class="right">'+r.proposed+' в подборке / '+r.available+' доступно</span></summary><div class="detail-paths">'+parts+'</div></details>':'<p class="detail-no-wagons">'+(r.state==='complete'?'Наряд собран, дополнительный подбор не нужен':'Нет подходящих порожних вагонов')+'</p>')+
     '</article>';
 }
 function renderReviews() {

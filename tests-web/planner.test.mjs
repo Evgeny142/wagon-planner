@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makePlan,groupId,sameGroup,formatGroupDirection,matchedDestination} from '../docs/planner.mjs';
-import {fractionKey,ownerParts,readOrders,ownerKey,innovativeOwner} from '../docs/importers.mjs';
+import {fractionKey,ownerParts,readOrders,ownerKey,innovativeOwner,ownerLimits} from '../docs/importers.mjs';
 import sax from '../docs/vendor/sax.js';
 
 const order=(id,quantity,owners,destination='Пункт А',fraction='5-20',priority=4)=>({id,quantity,owners,destination,fraction,priority,kind:'ПВ',complex:false});
@@ -239,7 +239,7 @@ test('TL RUS and TranLogRUS match across dispatch and PDF, preserving strict oth
 });
 test('confirmed composite dispatch counts all 68 equipped wagons including alternate owner label',()=>{
   const {owners,complex}=ownerParts('49ваг. оборудовано + 19: 9 СНК ХОЛДИНГ (в подходе) + 6 ТЛ РУС + 4 Кузбтранцем (долгостои)');
-  const o={...order('a',68,owners,'Тобольск','БХ'),complex};
+  const o={...order('a',68,owners,'Тобольск','БХ'),complex,owners_raw:'49ваг. оборудовано + 19: 9 СНК ХОЛДИНГ (в подходе) + 6 ТЛ РУС + 4 Кузбтранцем (долгостои)'};
   let n=0;
   const ws=[...Array.from({length:49},()=>wagon(++n,'СНК Холдинг',30,'ТОБОЛЬСК(1)','БХ')),...Array.from({length:13},()=>wagon(++n,'ТранЛогРУС',30,'ТОБОЛЬСК(1)','БХ')),...Array.from({length:6},()=>wagon(++n,'Кузбтранцем',30,'ТОБОЛЬСК(1)','БХ')),wagon(++n,'ТранЛогРУС',20)];
   const r=plan([o],ws,['a'],{reviewed:{a:owners}}).rows[0];
@@ -247,4 +247,84 @@ test('confirmed composite dispatch counts all 68 equipped wagons including alter
   assert.equal(r.proposed,0);
   assert.equal(r.possible_pct,100);
   assert.equal(r.state,'complete');
+});
+
+const composite=(id,quantity,raw,dest='Пункт А',fraction='5-20')=>{
+  const parsed=ownerLimits(raw,quantity),parts=ownerParts(raw);
+  return {...order(id,quantity,parsed?.entries?.map(e=>e.label)??parts.owners,dest,fraction),complex:true,owners_raw:raw};
+};
+const confirmed=os=>Object.fromEntries(os.map(o=>[o.id,o.owners]));
+const countByOwner=ws=>Object.fromEntries([...new Set(ws.map(w=>ownerKey(w.owner)))].map(k=>[k,ws.filter(w=>ownerKey(w.owner)===k).length]));
+test('recognize actual additional-owner format and validate sums and aliases',()=>{
+  const text='49ваг. оборудовано + 19: 9 СНК ХОЛДИНГ (в подходе) + 6 ТЛ РУС + 4 Кузбтранцем (долгостои)';
+  assert.deepEqual(ownerLimits(text,68),{mode:'additional',prepared:49,entries:[{key:'снкхолдинг',label:'СНК ХОЛДИНГ',count:9},{key:'транлогрус',label:'ТЛ РУС',count:6},{key:'кузбтранцем',label:'Кузбтранцем',count:4}]});
+  assert.equal(ownerLimits(text,69).mode,'unresolved');
+  assert.equal(ownerLimits('49 оборудовано + 20: 9 СНК ХОЛДИНГ + 6 ТЛ РУС + 4 Кузбтранцем',68).mode,'unresolved');
+  assert.equal(ownerLimits('2 А (1 в подходе) + 3 Б',5).mode,'unresolved');
+  assert.equal(ownerLimits('3 ТЛ РУС + 2 ТранЛогРУС',5).entries[0].count,5);
+  assert.equal(ownerLimits('2 ваг. А + 3ваг.Б',5).mode,'total');
+  assert.equal(ownerLimits('А + Б',5),null);
+});
+test('55 of 68: additional caps apply to new picks only, older wagons first within owner',()=>{
+  const o=composite('a',68,'49ваг. оборудовано + 19: 9 СНК ХОЛДИНГ + 6 ТЛ РУС + 4 Кузбтранцем','Тобольск','БХ');
+  let n=0;const ws=[];
+  // Original owners can be unspecified; here 40 of the already-dedicated group have another owner.
+  for(let i=0;i<40;i++)ws.push(wagon(++n,'Изначальный',10,'ТОБОЛЬСК(1)','БХ'));
+  for(let i=0;i<15;i++)ws.push(wagon(++n,'СНК Холдинг',10,'ТОБОЛЬСК(1)','БХ'));
+  for(let i=0;i<15;i++)ws.push(wagon(++n,'СНК Холдинг',100-i));
+  for(let i=0;i<10;i++)ws.push(wagon(++n,'ТранЛогРУС',80-i));
+  for(let i=0;i<10;i++)ws.push(wagon(++n,'Кузбтранцем',60-i));
+  const r=plan([o],ws,['a'],{reviewed:confirmed([o])}).rows[0];
+  assert.equal(r.assigned,55);assert.equal(r.proposed,13);assert.equal(r.possible_pct,100);
+  assert.deepEqual(countByOwner(r.wagons),{'снкхолдинг':9,'транлогрус':4});
+  assert.equal(r.wagons.filter(w=>ownerKey(w.owner)==='снкхолдинг').at(-1).hours,92);
+  assert.equal(r.available,19);
+});
+test('an abundance of one owner cannot exceed the additional cap or fill the whole deficit',()=>{
+  const o=composite('a',68,'49 оборудовано + 19: 9 СНК Холдинг + 6 ТЛ РУС + 4 Кузбтранцем','Тобольск','БХ');
+  const ws=[...Array.from({length:55},(_,i)=>wagon(i+1,'СНК Холдинг',20,'ТОБОЛЬСК(1)','БХ')),...Array.from({length:20},(_,i)=>wagon(i+56,'Кузбтранцем',90-i))];
+  const r=plan([o],ws,['a'],{reviewed:confirmed([o])}).rows[0];
+  assert.deepEqual([r.assigned,r.available,r.proposed,r.deficit],[55,4,4,9]);
+  assert.equal(r.state,'partial');
+});
+test('whole-order distribution is reduced by the actual owners and flags conflicts',()=>{
+  const o=composite('a',5,'2 А + 3 Б');
+  const ws=[wagon(1,'А',10,'Пункт А(1)','Щ5/20'),wagon(2,'А',100),wagon(3,'А',90),wagon(4,'Б',20),wagon(5,'Б',10),wagon(6,'Б',8)];
+  const r=plan([o],ws,['a'],{reviewed:confirmed([o])}).rows[0];
+  assert.deepEqual(countByOwner(r.wagons),{'а':1,'б':3});assert.equal(r.state,'possible');
+  const conflict=plan([o],[wagon(7,'А',10,'Пункт А(1)','Щ5/20'),wagon(8,'А',10,'Пункт А(1)','Щ5/20'),...ws],['a'],{reviewed:confirmed([o])}).rows[0];
+  assert.equal(conflict.state,'review');assert.equal(conflict.proposed,0);
+});
+test('unknown numeric format or changed confirmed owner set cannot bypass caps',()=>{
+  const o=composite('a',5,'2 А + 2 Б');
+  const ws=[wagon(1,'А',10),wagon(2,'Б',20)];
+  const r=plan([o],ws,['a'],{reviewed:confirmed([o])}).rows[0];
+  assert.equal(r.state,'review');assert.equal(r.proposed,0);assert.equal(r.available,0);
+  const x=composite('b',5,'2 А + 3 Б');
+  const changed=plan([x],ws,['b'],{reviewed:{b:['А','Б','В']}}).rows[0];
+  assert.equal(changed.state,'review');assert.equal(changed.proposed,0);
+});
+test('joint calculation can reassign wagons to complete both orders under owner caps',()=>{
+  const a=composite('a',3,'1 оборудовано + 2: 1 А + 1 Б'),b=order('b',2,['А'],'Пункт Б');
+  const os=[a,b],ws=[wagon(1,'А',10,'Пункт А(1)','Щ5/20'),wagon(2,'А',100),wagon(3,'А',80),wagon(4,'А',70),wagon(5,'Б',10)];
+  const r=plan(os,ws,['a','b'],{reviewed:confirmed([a])}).rows;
+  assert.deepEqual(r.map(x=>x.proposed),[2,2]);
+  assert.deepEqual(countByOwner(r[0].wagons),{'а':1,'б':1});
+  assert.equal(new Set(r.flatMap(x=>x.wagons.map(w=>w.number))).size,4);
+});
+test('joint flow obeys both canonical-FGK owner caps and one destination innovation cap',()=>{
+  const a=composite('a',3,'1 ФГК аг + 2 Б','Тобольск'),b=composite('b',2,'1 ФГК аг иннов + 1 В','Тобольск');
+  const ws=[wagon(1,innov,100),wagon(2,innov,90),wagon(3,innov,80),wagon(4,fgk,70),wagon(5,'Б',10),wagon(6,'Б',8),wagon(7,'В',7)];
+  const r=plan([a,b],ws,['a','b'],{reviewed:confirmed([a,b]),notes:[quota('Тобольск',1)]}).rows;
+  assert.deepEqual(r.map(x=>x.proposed),[3,2]);
+  assert.equal(countByOwner(r[0].wagons)[ownerKey(fgk)],1);
+  assert.equal(countByOwner(r[1].wagons)[ownerKey(fgk)],1);
+  assert.equal(r.flatMap(x=>x.wagons).filter(w=>innovativeOwner(w.owner)).length,1);
+});
+test('fully collected composite has zero available and makes no extra picks',()=>{
+  const o=composite('a',4,'2 оборудовано + 2: 1 А + 1 Б');
+  const ws=[wagon(1,'Изначальный',10,'Пункт А(1)','Щ5/20'),wagon(2,'Изначальный',10,'Пункт А(1)','Щ5/20'),wagon(3,'А',10,'Пункт А(1)','Щ5/20'),wagon(4,'Б',10,'Пункт А(1)','Щ5/20'),wagon(5,'А',100)];
+  const r=plan([o],ws,['a'],{reviewed:confirmed([o])}).rows[0];
+  assert.deepEqual([r.assigned,r.available,r.proposed,r.possible_pct,r.state],[4,0,0,100,'complete']);
+  assert.equal(r.matching.length,0);
 });

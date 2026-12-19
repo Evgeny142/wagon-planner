@@ -1,4 +1,4 @@
-import {key,ownerKey,directionKey,fractionKey,innovativeOwner,onlyUniversal} from './importers.mjs?v=20261219-owner2';
+import {key,ownerKey,directionKey,fractionKey,innovativeOwner,onlyUniversal,ownerLimits} from './importers.mjs?v=20261219-caps1';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 const older=(a,b)=>b.hours-a.hours||a.number.localeCompare(b.number);
@@ -34,10 +34,36 @@ export function innovationLimits(dispatch,orders){
   return new Map(stations.map(d=>[d,limits.get(d)??0]));
 }
 function quotaOf(o,quotas){return onlyUniversal(o.note)?0:(quotas.get(quotaStation(o.destination))??0);}
+const ownerCap=(o,k)=>o.pickCaps?o.pickCaps.get(k)??0:Infinity;
 function capped(o,ws,quotas,need=Infinity){
-  const out=[];let left=quotaOf(o,quotas);
-  for(const w of ws){if(out.length>=need)break;if(innovativeOwner(w.owner)){if(!left)continue;left--;}out.push(w);}
+  const out=[],used=new Map();let left=quotaOf(o,quotas);
+  for(const w of ws){
+    if(out.length>=need)break;
+    const k=ownerKey(w.owner),n=used.get(k)??0;
+    if(n>=ownerCap(o,k))continue;
+    if(innovativeOwner(w.owner)){if(!left)continue;left--;}
+    used.set(k,n+1);out.push(w);
+  }
   return out;
+}
+/** Per-order owner gates are shared by universal and innovative candidates
+ * of the same canonical owner. Station innovation gates feed them too. */
+function ownerGates(orders,first){
+  const nodes=new Map();
+  let next=first;
+  for(const o of orders)if(o.pickCaps){
+    const g=new Map();
+    for(const [k,cap] of o.pickCaps)if(cap>0)g.set(k,{node:next++,cap});
+    nodes.set(o.id,g);
+  }
+  return {nodes,next};
+}
+function ownerTarget(nodes,o,k,orderNode){
+  const gates=nodes.get(o.id);
+  return gates?gates.get(k)?.node:orderNode;
+}
+function linkOwnerGates(g,nodes,o,orderNode){
+  for(const {node,cap} of nodes.get(o.id)?.values()??[])edge(g,node,orderNode,cap);
 }
 /** All innovative FGK wagons of one kind have identical compatibility.
  * A station gate enforces its single shared cap for eligible orders.
@@ -92,9 +118,9 @@ function dinic(g,s,t,limit){
 function completeSubset(orders, candidates, remaining, quotas){
   const sorted=orders.filter(o=>capped(o,candidates.get(o.id),quotas).length>=remaining.get(o.id)).sort((a,b)=>remaining.get(a.id)-remaining.get(b.id)||candidates.get(a.id).length-candidates.get(b.id).length||a.id.localeCompare(b.id));
   const indices=new Map();
-  sorted.forEach((o,j)=>{for(const w of candidates.get(o.id)){if(!indices.has(w.number))indices.set(w.number,{indices:[],innov:innovativeOwner(w.owner)});indices.get(w.number).indices.push(j);}});
+  sorted.forEach((o,j)=>{for(const w of candidates.get(o.id)){if(!indices.has(w.number))indices.set(w.number,{indices:[],innov:innovativeOwner(w.owner),owner:ownerKey(w.owner)});indices.get(w.number).indices.push(j);}});
   const buckets=new Map();
-  for(const x of indices.values()){const k=JSON.stringify([x.innov,x.indices]);if(!buckets.has(k))buckets.set(k,{...x,count:0});buckets.get(k).count++;}
+  for(const x of indices.values()){const k=JSON.stringify([x.innov,x.owner,x.indices]);if(!buckets.has(k))buckets.set(k,{...x,count:0});buckets.get(k).count++;}
   const b=[...buckets.values()], n=sorted.length, needs=sorted.map(o=>remaining.get(o.id)), supply=indices.size;
   if(n>80)throw Error('Для совместного расчёта выберите не более 80 нарядов.');
   let evaluations=0;const limit=20000, started=Date.now();
@@ -103,12 +129,17 @@ function completeSubset(orders, candidates, remaining, quotas){
     const total=chosen.reduce((a,j)=>a+needs[j],0);
     if(total>supply)return false;
     const gates=quotaGates(chosen.map(j=>sorted[j]),candidates,quotas);
-    let next=1+b.length+n;
+    const ownerNodes=ownerGates(chosen.map(j=>sorted[j]),1+b.length+n);
+    let next=ownerNodes.next;
     for(const gate of gates.values()){gate.in=next++;gate.out=next++;}
     const g=graph(next+1),s=0,t=next,set=new Set(chosen);
+    for(const j of chosen)linkOwnerGates(g,ownerNodes.nodes,sorted[j],b.length+1+j);
     for(const gate of gates.values()){
       edge(g,gate.in,gate.out,gate.cap);
-      for(const j of chosen)if(gate.ids.has(sorted[j].id))edge(g,gate.out,b.length+1+j,needs[j]);
+      for(const j of chosen)if(gate.ids.has(sorted[j].id)){
+        const target=ownerTarget(ownerNodes.nodes,sorted[j],fgk,b.length+1+j);
+        if(target!==undefined)edge(g,gate.out,target,needs[j]);
+      }
     }
     b.forEach((x,i)=>{
       const eligible=x.indices.filter(j=>set.has(j));if(!eligible.length)return;
@@ -116,7 +147,10 @@ function completeSubset(orders, candidates, remaining, quotas){
       if(x.innov){
         const ds=new Set(eligible.map(j=>quotaStation(sorted[j].destination)));
         for(const d of ds)if(gates.has(d))edge(g,i+1,gates.get(d).in,x.count);
-      }else for(const j of eligible)edge(g,i+1,b.length+1+j,x.count);
+      }else for(const j of eligible){
+        const target=ownerTarget(ownerNodes.nodes,sorted[j],x.owner,b.length+1+j);
+        if(target!==undefined)edge(g,i+1,target,x.count);
+      }
     });
     for(const j of chosen)edge(g,b.length+1+j,t,needs[j]);
     return dinic(g,s,t,total)===total;
@@ -143,7 +177,8 @@ function allocateTier(orders,candidates,remaining,complete,quotas){
   const output=new Map(orders.map(o=>[o.id,[]]));if(!n)return output;
   if(n>5000)throw Error('Слишком большой парк для совместного расчёта. Выберите меньше нарядов.');
   const gates=quotaGates(orders,candidates,quotas);
-  let next=n+m+1;
+  const ownerNodes=ownerGates(orders,n+m+1);
+  let next=ownerNodes.next;
   for(const gate of gates.values()){gate.in=next++;gate.out=next++;gate.inputs=new Map();gate.outputs=[];}
   const wi=new Map(ws.map((w,i)=>[w.number,i])),g=graph(next+1),s=0,t=next, links=[];
   for(const gate of gates.values())edge(g,gate.in,gate.out,gate.cap);
@@ -153,13 +188,18 @@ function allocateTier(orders,candidates,remaining,complete,quotas){
   orders.forEach((o,j)=>{
     const need=remaining.get(o.id), node=n+1+j;
     edge(g,node,t,need,-(Math.round(10000/need)*weight+(complete.has(o.id)?bonus:0)));
+    linkOwnerGates(g,ownerNodes.nodes,o,node);
     const gate=gates.get(quotaStation(o.destination));
-    if(gate?.ids.has(o.id))gate.outputs.push({o,e:edge(g,gate.out,node,need)});
+    const fgkTarget=ownerTarget(ownerNodes.nodes,o,fgk,node);
+    if(gate?.ids.has(o.id)&&fgkTarget!==undefined)gate.outputs.push({o,e:edge(g,gate.out,fgkTarget,need)});
     for(const w of candidates.get(o.id)){
       const from=wi.get(w.number)+1;
       if(innovativeOwner(w.owner)){
         if(gate?.ids.has(o.id)&&!gate.inputs.has(w.number))gate.inputs.set(w.number,{w,e:edge(g,from,gate.in,1)});
-      }else links.push({o,w,e:edge(g,from,node,1)});
+      }else{
+        const target=ownerTarget(ownerNodes.nodes,o,ownerKey(w.owner),node);
+        if(target!==undefined)links.push({o,w,e:edge(g,from,target,1)});
+      }
     }
   });
   const started=Date.now();
@@ -194,7 +234,11 @@ export function optimal(orders,candidates,remaining,quotas=new Map()){
     const complete=completeSubset(tier,c,remaining,left),alloc=allocateTier(tier,c,remaining,complete,left);
     for(const o of tier){
       const ws=get(alloc,o.id);out.set(o.id,ws);
+      const usedByOwner=new Map();
       for(const w of ws){
+        const k=ownerKey(w.owner),count=(usedByOwner.get(k)??0)+1;
+        if(count>ownerCap(o,k))throw Error('Превышен лимит вагонов собственника.');
+        usedByOwner.set(k,count);
         if(used.has(w.number))throw Error('Повторный вагон в подборке.');used.add(w.number);
         if(innovativeOwner(w.owner)){
           const d=quotaStation(o.destination),n=(left.get(d)??0)-1;
@@ -235,7 +279,7 @@ function matchGroups(orders,report,mappings,issues,notices,removed,previous){
     const [dest,frac,kind]=JSON.parse(id);
     const candidates=orders.filter(o=>directionKey(o.destination)===directionKey(dest)&&fractionKey(o.fraction)===frac&&key(o.kind)===kind);
     if(!candidates.length)continue;
-    const comp=new Map(candidates.map(o=>[o.id,ws.filter(w=>compatible(o,w))]));
+    const comp=new Map(candidates.map(o=>[o.id,o.ownerLimits?.mode==='additional'?ws:ws.filter(w=>compatible(o,w))]));
     let plausible=candidates.filter(o=>comp.get(o.id).length||o.complex);
     if(!plausible.length)plausible=candidates;
     if(plausible.every(o=>removed.has(o.id)))continue;
@@ -247,7 +291,15 @@ function matchGroups(orders,report,mappings,issues,notices,removed,previous){
   const before=(o,c)=>removed.has(o.id)?0:get(assigned,o.id).length-(c.chosen===o.id?c.comp.get(o.id).length:0);
   const capacity=(o,c)=>o.quantity-before(o,c);
   const eligible=(o,c)=>c.comp.get(o.id).length;
-  const fits=(o,c)=>eligible(o,c)>0&&eligible(o,c)<=capacity(o,c);
+  const fits=(o,c)=>{
+    if(!eligible(o,c)||eligible(o,c)>capacity(o,c))return false;
+    if(o.ownerLimits?.mode!=='additional')return true;
+    // Unspecified owners can already belong to the initial equipped volume,
+    // but never become candidates for new picks. Bound them across groups.
+    const other=ws=>ws.filter(w=>!o.ownerKeys.has(ownerKey(w.owner))).length;
+    const previous=removed.has(o.id)?0:other(get(assigned,o.id))-(c.chosen===o.id?other(c.comp.get(o.id)):0);
+    return previous+other(c.comp.get(o.id))<=o.ownerLimits.prepared;
+  };
   function variants(c){
     const buckets=new Map();
     for(const o of c.plausible){
@@ -296,6 +348,7 @@ function matchGroups(orders,report,mappings,issues,notices,removed,previous){
       // Different request numbers, completed orders, uncertain owner lists,
       // and partial owner matches must never be treated as interchangeable.
       if(v.completed||v.needsReview||v.eligible!==c.ws.length)continue;
+      if(o.ownerLimits?.mode==='additional'&&!c.ws.some(w=>compatible(o,w)))continue;
       if(c.plausible.some(x=>x.complex&&get(issues,x.id).length&&capacity(x,c)>0))continue;
       // Separate indexed groups go into unused identical rows if available.
       // If every identical row has a partial group, let the user decide
@@ -331,7 +384,15 @@ function matchGroups(orders,report,mappings,issues,notices,removed,previous){
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={}){
   const orders=[],issues=new Map(),notices=new Map(),fold=new Set(holds),selectedSet=new Set(selected),removed=new Set(completed);
   for(const raw of dispatch.orders){
-    const o={...raw,reviewedOwners:Object.hasOwn(reviewed,raw.id),ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean))};
+    const o={...raw,reviewedOwners:Object.hasOwn(reviewed,raw.id),ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean)),ownerLimits:ownerLimits(raw.owners_raw,raw.quantity)};
+    if(o.ownerLimits?.mode==='unresolved'){
+      push(issues,o.id,'Не удалось однозначно прочитать количества по собственникам. Проверьте исходную разнарядку.');o.pickCaps=new Map();
+    }else if(o.ownerLimits){
+      const keys=new Set(o.ownerLimits.entries.map(e=>e.key));
+      if(keys.size!==o.ownerKeys.size||[...keys].some(k=>!o.ownerKeys.has(k))){
+        push(issues,o.id,'Сверенные собственники не совпадают с количествами в разнарядке.');o.invalidOwnerReview=true;
+      }
+    }
     if(!o.ownerKeys.size)push(issues,o.id,'Не заданы допустимые собственники.');
     if(o.complex&&!Object.hasOwn(reviewed,o.id))push(issues,o.id,'Сверьте составное поле собственников и индивидуальные ограничения.');
     if(fold.has(o.id))push(issues,o.id,'Ранее собранная группа исчезла из отчёта. Проверьте, актуален ли наряд.');
@@ -347,7 +408,20 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
   }
   const quotas=new Map([...limits].map(([d,n])=>[d,Math.max(0,n-(occupied.get(d)??0))]));
   const remaining=new Map(active.map(o=>[o.id,Math.max(0,o.quantity-get(assigned,o.id).length)]));
-  const candidates=new Map(active.map(o=>[o.id,report.wagons.filter(w=>available(w,o,dispatch.outstay_allowed,quotaOf(o,quotas))).sort(older)]));
+  // Additional caps do not depend on the unknown original owner mix.
+  // Whole-order caps, in contrast, are reduced by already matched wagons.
+  for(const o of active)if(o.ownerLimits?.entries){
+    const counts=new Map();
+    for(const w of get(assigned,o.id))counts.set(ownerKey(w.owner),(counts.get(ownerKey(w.owner))??0)+1);
+    o.pickCaps=new Map(o.ownerLimits.entries.map(e=>{
+      const n=o.ownerLimits.mode==='total'?counts.get(e.key)??0:0;
+      if(n>e.count)push(issues,o.id,'Состав собранной группы превышает лимит собственника '+e.label+'. Требуется сверка.');
+      return [e.key,o.invalidOwnerReview?0:Math.max(0,e.count-n)];
+    }));
+    if(o.ownerLimits.mode==='additional'&&get(assigned,o.id).length<o.ownerLimits.prepared)
+      push(notices,o.id,'В отчёте собрано меньше первоначально оборудованного объёма. Подбор ограничен указанными количествами.');
+  }
+  const candidates=new Map(active.map(o=>[o.id,remaining.get(o.id)?report.wagons.filter(w=>ownerCap(o,ownerKey(w.owner))>0&&available(w,o,dispatch.outstay_allowed,quotaOf(o,quotas))).sort(older):[]]));
   const selectedOrders=active.filter(o=>selectedSet.has(o.id)&&!get(issues,o.id).length&&remaining.get(o.id));
   const allocation=optimal(selectedOrders,candidates,remaining,quotas);
   const rows=active.map(o=>{
@@ -358,7 +432,8 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     const d=quotaStation(o.destination);
     const innovation=o.ownerKeys.has(fgk)?{limit:limits.get(d)??0,occupied:occupied.get(d)??0,remaining:quotaOf(o,quotas),onlyUniversal:onlyUniversal(o.note)}:null;
     if(innovation&&(innovation.occupied>innovation.limit||innovation.onlyUniversal&&get(assigned,id).some(w=>innovativeOwner(w.owner))))push(notices,id,'В отчёте уже есть инновационные вагоны сверх разрешения. Проверьте оборудованные группы.');
-    return {id,assigned:actual,available:individuallyAvailable.length,proposed:proposed.length,innovation,current_pct:Math.round(1000*actual/o.quantity)/10,
+    const ownerCaps=o.ownerLimits?.entries?.map(e=>({label:e.label,limit:ownerCap(o,e.key),picked:proposed.filter(w=>ownerKey(w.owner)===e.key).length}))??null;
+    return {id,assigned:actual,available:individuallyAvailable.length,proposed:proposed.length,innovation,ownerCaps,current_pct:Math.round(1000*actual/o.quantity)/10,
       possible_pct:problem.length?null:Math.round(1000*possible/o.quantity)/10,deficit:problem.length?null:Math.max(0,o.quantity-possible),
       state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
       issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],wagons:selected?proposed:[],matching:selected?c:[]};
