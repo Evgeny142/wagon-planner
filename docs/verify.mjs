@@ -1,0 +1,53 @@
+import {key,ownerKey,directionKey,fractionKey,quotaStation,innovativeOwner,onlyUniversal,fgk} from './rules.mjs?v=11';
+
+// Read the final numbers back from the source report, independently of the
+// optimizer's graph, its candidate arrays and the displayed availability.
+export function verifyPlan({orders,report,rows,selected,assigned,stations,outstay}){
+  const source=new Map(),claimed=new Set(),usage=new Map();
+  const fail=msg=>{throw Error('Проверка подборки не пройдена. '+msg);};
+  for(const w of report.wagons){
+    if(source.has(w.number))fail('Повтор номера '+w.number+' в отчёте.');
+    source.set(w.number,w);
+  }
+  const byId=new Map(orders.map(o=>[o.id,o]));
+  if(rows.length!==byId.size||new Set(rows.map(r=>r.id)).size!==rows.length)fail('Неверный список нарядов.');
+  for(const r of rows){
+    const o=byId.get(r.id),taken=assigned.get(r.id)||[];
+    if(!o||r.assigned!==taken.length||r.assigned+r.proposed>o.quantity)fail('Неверный объём наряда.');
+    if(r.wagons.length!==(selected.has(r.id)?r.proposed:0)||r.issues.length&&r.proposed)fail('Неверный состав подборки.');
+    if(!r.issues.length&&r.deficit!==o.quantity-taken.length-r.proposed)fail('Расхождение дефицита.');
+    for(const w of taken){
+      if(claimed.has(w.number)||!source.has(w.number))fail('Повтор или отсутствие назначенного вагона '+w.number);
+      const original=source.get(w.number);
+      if(directionKey(original.direction)!==directionKey(o.destination)||key(original.kind)!==key(o.kind)||
+        fractionKey(original.cargo)!==fractionKey(o.fraction)||key(original.state)!=='исправный'||
+        (o.ownerLimits?.mode!=='additional'&&!o.ownerKeys.has(ownerKey(original.owner))))
+        fail('Группа не соответствует наряду. '+w.number);
+      claimed.add(w.number);
+    }
+    const counts=new Map(),types={innov:0,universal:0};
+    for(const w of taken)if(ownerKey(w.owner)===fgk)
+      types[innovativeOwner(w.owner)?'innov':'universal']++;
+    for(const item of r.wagons){
+      const w=source.get(item.number);
+      if(!w||claimed.has(item.number))fail('Вагон отсутствует или учтён дважды. '+item.number);
+      claimed.add(item.number);
+      const owner=ownerKey(w.owner),cargo=key(w.cargo);
+      if(!o.ownerKeys.has(owner)||key(w.kind)!==key(o.kind)||w.direction||key(w.state)!=='исправный'||
+        !w.path||key(w.path).includes('тим')||!(cargo==='порож'||outstay&&cargo==='отстой'))
+        fail('Неподходящий вагон '+w.number);
+      if(item.path!==w.path||item.station!==w.station||item.owner!==w.owner)fail('Расхождение данных вагона '+w.number);
+      const n=(counts.get(owner)||0)+1;
+      counts.set(owner,n);
+      if(o.pickCaps&&n>(o.pickCaps.get(owner)??0))fail('Превышен лимит собственника.');
+      if(owner!==fgk)continue;
+      const d=quotaStation(o.destination),type=innovativeOwner(w.owner)?'innov':'universal';
+      if(type==='innov'&&onlyUniversal(o.note))fail('Для наряда запрещены инновационные вагоны.');
+      if(++types[type]>o.typeLimits[type])fail('Превышено ограничение наряда ФГК.');
+      if(!usage.has(d))usage.set(d,{innov:0,universal:0});
+      const limit=stations.get(d)?.[type];
+      if(!limit||++usage.get(d)[type]>Math.max(0,(limit.limit??Infinity)-limit.occupied))fail('Превышен лимит ФГК по станции.');
+    }
+  }
+  return true;
+}

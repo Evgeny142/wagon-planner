@@ -5,15 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Подбор вагонов</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="./style.css?v=20261221-filters10">
+<link rel="stylesheet" href="./style.css?v=11">
 <script src="./vendor/sax.js" defer></script>
-<script type="module" src="./app.js?v=20261221-filters10"></script>
+<script type="module" src="./app.js?v=11"></script>
 </head>
 <body>
 <header class="topbar">
   <div class="brand"><div class="mark" aria-hidden="true"><i></i></div><h1>Подбор вагонов</h1></div>
   <div id="fileBar"></div>
-  <span class="local"><i></i>Обработка в браузере</span>
+  <button type="button" class="subtle" id="forget" title="Очистить данные этой вкладки" hidden>Очистить данные</button>
+  <span class="local"><i></i>Обработка в браузере · v11</span>
 </header>
 <main>
 <div id="alert" role="status" aria-live="polite" hidden></div>
@@ -35,7 +36,7 @@
         <span class="action" id="reportAction">Выбрать файл</span>
       </label>
     </div>
-    <p class="privacy"><i aria-hidden="true"></i>Файлы обрабатываются на этом компьютере</p>
+    <p class="privacy"><i aria-hidden="true"></i>Обработка на этом компьютере · данные сохраняются в текущей вкладке</p>
   </div>
 </section>
 <section id="workspace" hidden aria-label="Рабочая разнарядка">
@@ -44,6 +45,7 @@
     <div id="metrics"></div>
     <button class="notes-button" id="showNotes" type="button" aria-haspopup="dialog" hidden>Указания <span id="notesCount"></span></button>
   </div>
+  <p class="hint" id="dataNotice" role="status" hidden></p>
   <div class="board">
     <div class="toolbar">
       <nav class="tabs" aria-label="Разделы">

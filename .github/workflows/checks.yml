@@ -1,0 +1,33 @@
+name: Planner checks and builds
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test rules, imports and both builds
+        run: python3 scripts/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wagon-planner-offline
+          path: dist/wagon-planner-offline-*.html
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wagon-planner-web
+          path: dist/web/
+          if-no-files-found: error

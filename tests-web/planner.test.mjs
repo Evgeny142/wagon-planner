@@ -133,7 +133,8 @@ test('same group retains row on PDF refresh, but reused group number alone prove
   assert.equal(next.matches[groupId(ws[2])],'b');assert.deepEqual(next.rows.map(x=>x.assigned),[0,2]);
   const replaced=plan(os,[assignedWagon(9,2),assignedWagon(10,2)],[],{previous:r});
   assert.equal(sameGroup(r.members,replaced.members,groupId(ws[2])),false);
-  assert.equal(replaced.matches[groupId(ws[2])],'a');
+  assert.equal(replaced.matches[groupId(ws[2])],undefined);
+  assert.match(replaced.reviews[0].reason,/изменился/);
 });
 test('confirmed report group index is displayed without modifying the source order',()=>{
   const o=twin('a',2,'12345678',{destination:'ТОБОЛЬСК'});
@@ -266,7 +267,7 @@ test('recognize actual additional-owner format and validate sums and aliases',()
   assert.equal(ownerLimits('2 ваг. А + 3ваг.Б',5).mode,'total');
   assert.equal(ownerLimits('А + Б',5),null);
 });
-test('55 of 68: additional caps apply to new picks only, older wagons first within owner',()=>{
+test('55 of 68: six unavoidable additions consume the quota; oldest within each owner first',()=>{
   const o=composite('a',68,'49ваг. оборудовано + 19: 9 СНК ХОЛДИНГ + 6 ТЛ РУС + 4 Кузбтранцем','Тобольск','БХ');
   let n=0;const ws=[];
   // Original owners can be unspecified; here 40 of the already-dedicated group have another owner.
@@ -277,9 +278,9 @@ test('55 of 68: additional caps apply to new picks only, older wagons first with
   for(let i=0;i<10;i++)ws.push(wagon(++n,'Кузбтранцем',60-i));
   const r=plan([o],ws,['a'],{reviewed:confirmed([o])}).rows[0];
   assert.equal(r.assigned,55);assert.equal(r.proposed,13);assert.equal(r.possible_pct,100);
-  assert.deepEqual(countByOwner(r.wagons),{'снкхолдинг':9,'транлогрус':4});
-  assert.equal(r.wagons.filter(w=>ownerKey(w.owner)==='снкхолдинг').at(-1).hours,92);
-  assert.equal(r.available,19);
+  assert.deepEqual(countByOwner(r.wagons),{'снкхолдинг':3,'транлогрус':6,'кузбтранцем':4});
+  assert.equal(r.wagons.filter(w=>ownerKey(w.owner)==='снкхолдинг').at(-1).hours,98);
+  assert.equal(r.available,13);
 });
 test('an abundance of one owner cannot exceed the additional cap or fill the whole deficit',()=>{
   const o=composite('a',68,'49 оборудовано + 19: 9 СНК Холдинг + 6 ТЛ РУС + 4 Кузбтранцем','Тобольск','БХ');

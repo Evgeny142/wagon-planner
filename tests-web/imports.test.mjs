@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {readOrders,readWagons} from '../docs/importers.mjs';
+import sax from '../docs/vendor/sax.js';
+
+function sample(ext,request='12345678'){
+  const file=fileURLToPath(new URL('./fixtures.py',import.meta.url));
+  return new Uint8Array(execFileSync(process.env.PYTHON||'python3',[file,ext,request]));
+}
+for(const ext of ['ods','xlsx']){
+  test('read compressed '+ext+' and reject a malformed request',async()=>{
+    const result=await readOrders(sample(ext),'demo.'+ext,sax);
+    assert.deepEqual(result.orders[0].owners,['А','Б']);
+    assert.equal(result.orders[0].timing.queue,2);
+    assert.equal(result.orders[0].quantity,2);
+    await assert.rejects(readOrders(sample(ext,'12-34'),'demo.'+ext,sax),/номер заявки/);
+  });
+}
+test('real PDF.js extraction of synthetic Cyrillic PDF, split number and total',async()=>{
+  // Rendering is disabled. The PDF.js browser bundle checks these DOM types on load.
+  globalThis.DOMMatrix??=class {};
+  globalThis.Path2D??=class {};
+  globalThis.ImageData??=class {};
+  const pdf=await import('../docs/vendor/pdf.mjs');
+  const result=await readWagons(sample('pdf'),pdf);
+  assert.equal(result.wagons[0].number,'12345678');
+  assert.equal(result.wagons[0].path,'45');
+  assert.equal(result.wagons[0].hours,45);
+  assert.equal(result.audit.joined,1);
+  assert.equal(result.audit.total,1);
+});
+function page(clock,numbers,total){
+  const line=(values,y)=>values.map((str,i)=>({str,transform:[1,0,0,1,100*(i+1),y],width:10}));
+  const header=['Владелец','№','Вид','Разме','испр','Дата','Время','Простой,','Пере-й,','Вид груза','Направление','Станция','Путь','Клиент','№','№'];
+  const row=n=>['А',n,'ПВ','20','Исправный','19.12.2026','02:35','45','','ПОРОЖ','','Станция','путь 45'];
+  const items=[
+    ...(clock?line(['Простой вагонов на '+clock],750):[]),
+    ...line(header,700),...numbers.flatMap((n,i)=>line(row(n),600-30*i)),
+    ...(total?line(['Итого вагонов '+total],200):[])
+  ];
+  return {getTextContent:async()=>({items}),cleanup(){}};
+}
+const read=(...pages)=>readWagons([1],{getDocument:()=>({promise:Promise.resolve({
+  numPages:pages.length,getPage:async i=>pages[i-1],destroy(){}
+})})});
+const clock='19 декабря 06 час 49 мин';
+const first=page(clock,['12345678']);
+test('one timestamp for multiple pages, audit duplicates and page counts',async()=>{
+  const result=await read(first,page('', ['12345678','87654321'],2));
+  assert.equal(result.audit.duplicates,1);
+  assert.deepEqual(result.audit.counts,[1,2]);
+  assert.equal(result.wagons.length,2);
+});
+test('reject mixed days, mixed times and missing first timestamp',async()=>{
+  for(const stamp of ['20 декабря 06 час 49 мин','19 декабря 06 час 50 мин'])
+    await assert.rejects(read(first,page(stamp,['12345678'])),/разные даты или время/);
+  await assert.rejects(read(page('',['12345678'])),/нет даты/);
+});
+test('never drop a malformed wagon row or ignore a mismatched report total',async()=>{
+  for(const n of ['','1234567','1234X678'])await assert.rejects(read(page(clock,['12345678',n])),/Номер вагона/);
+  await assert.rejects(read(page(clock,['12345678'],2)),/распознано 1/);
+});

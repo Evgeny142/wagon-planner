@@ -1,20 +1,24 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders, readWagons,ownerKey} from './importers.mjs?v=20261219-schedule7';
-import {makePlan,reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './planner.mjs?v=20261219-queue8';
+import {readOrders,readWagons,ownerKey} from './importers.mjs?v=11';
+import {reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './groups.mjs?v=11';
+import {reportTime,freshness} from './timing.mjs?v=11';
+import {calculator} from './background.mjs?v=11';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=11';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=11',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pct = n => n == null ? '—' : new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1}).format(n)+'%';
 const stateLabels = {complete:'Собран',possible:'Можно собрать',partial:'Частично',short:'Нет подходящих свободных вагонов',review:'Требуется сверка'};
 let dispatch=null, report=null, result=null, selected=new Set(), mappings={}, reviewed={}, holds=new Set(), completed=new Set(), dispatchFingerprint=null, revision=0;
-let planStarted=false;
+let planStarted=false,loading=false,restoring=null,refreshFrom=null,confirmedCounts={};
+let stored=true,oldReport=false,restored=false;
 const openDetails=new Set(),openPaths=new Map();
 let files={orders:'',wagons:''};
 const completionKey='wagon-planner:completed:v1';
 const activeOrders=()=>dispatch?.orders.filter(o=>!completed.has(o.id))||[];
 
-// Persist only the fingerprint and row positions, never the source documents
-// or identifying order/vehicle data. A different dispatch starts a fresh list.
+// Completed positions remain tied to the exact dispatch file.
 async function fileFingerprint(buffer) {
   try {return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),b=>b.toString(16).padStart(2,'0')).join('');}
   catch {return null;}
@@ -39,7 +43,9 @@ function notify(message, error=false) {
   $('alert').className=error?'error':'';
 }
 async function importFile(kind, file) {
-  if (!file) return;
+  if(!file||loading)return;
+  loading=true;
+  $('ordersInput').disabled=$('reportInput').disabled=true;
   // Loading a PDF after a dispatch is ready is the user's normal signal to
   // start. A preloaded PDF must never trigger the first calculation of a new dispatch.
   const readyDispatch=kind==='wagons'&&dispatch&&!planStarted&&!selected.size?dispatch:null;
@@ -58,11 +64,18 @@ async function importFile(kind, file) {
       completed=loadCompleted(data,fingerprint);
       dispatchFingerprint=fingerprint;
       dispatch=data;
+      confirmedCounts={};restoring=null;refreshFrom=null;restored=false;
       planStarted=false;
       result=null;
       page='orders';ownerDrafts.clear();$('tableWrap').scrollTop=0;selected.clear(); mappings={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
       saveCompleted();
     } else {
+      const before=reportTime(dispatch,report),after=reportTime(dispatch,data);
+      const older=before!=null&&after!=null&&after<before;
+      if(older&&!window.confirm('Новый PDF старше текущего.\nСейчас — '+report.stamp+'\nВыбран — '+data.stamp+'\nЗагрузить более ранний отчёт?')){
+        notify('Сохранён текущий отчёт.');return;
+      }
+      oldReport=older;restored=false;confirmedCounts={};
       if(report){
         const members=reportGroupMembers(data);
         const oldMembers=previous?.members||reportGroupMembers(report);
@@ -74,12 +87,14 @@ async function importFile(kind, file) {
     files[kind]=file.name;
     $(kind==='orders'?'ordersFile':'reportFile').textContent=file.name;
     syncFiles();notify('');
-    await recalc(previous);
+    if(previous)refreshFrom=previous;
+    await recalc();
   } catch(e) {
     notify(e.message+' Последние успешно загруженные данные сохраняются.',true);
-  } finally {input.disabled=false;input.value='';}
+  } finally {loading=false;$('ordersInput').disabled=$('reportInput').disabled=false;input.value='';}
 }
-async function recalc(previous=null) {
+async function recalc() {
+  const previous=refreshFrom;
   const seq=++revision;
   if (!dispatch) return;
   if(!planStarted||!report){
@@ -90,11 +105,11 @@ async function recalc(previous=null) {
   }
   $('workspace').setAttribute('aria-busy','true');
   try {
-    const payload={dispatch, report, selected:[...selected], mappings, reviewed, holds:[...holds], completed:[...completed], previous:result};
+    const payload={dispatch, report, selected:[...selected], mappings, reviewed, holds:[...holds], completed:[...completed], previous:restoring||historyOf(result)};
     await new Promise(resolve=>setTimeout(resolve,0));
     if(seq!==revision)return;
-    const next=makePlan(payload.dispatch,payload.report,payload.selected,payload.mappings,payload.reviewed,payload.holds,payload.completed,payload.previous);
-    if (seq!==revision) return;
+    const next=await calculate([payload.dispatch,payload.report,payload.selected,payload.mappings,payload.reviewed,payload.holds,payload.completed,payload.previous,confirmedCounts]);
+    if (seq!==revision||!next) return;
     if (previous) {
       const completed=new Set(previous.rows.filter(r=>r.state==='complete').map(r=>r.id));
       for (const r of next.rows) {
@@ -105,10 +120,13 @@ async function recalc(previous=null) {
         return;
       }
     }
-    result=next;
+    result=next;restoring=null;refreshFrom=null;confirmedCounts={};
     render();
   } catch(e) {
-    if(seq===revision) { planStarted=false;result=null;notify(e.message,true);render(); }
+    if(seq===revision){
+      restoring=restoring||historyOf(result);
+      planStarted=false;result=null;selected.clear();openDetails.clear();notify(e.message,true);render();
+    }
   } finally {if(seq===revision)$('workspace').setAttribute('aria-busy','false');}
 }
 let page='orders',orderFilter='all';
@@ -171,6 +189,7 @@ function renderSelection(){
   $('selectAll').indeterminate=marked>0&&marked<count;
 }
 function archiveSelected() {
+  if(loading||$('workspace').getAttribute('aria-busy')==='true')return;
   const visible=new Set(visibleIds());
   const orders=activeOrders().filter(o=>selected.has(o.id)&&visible.has(o.id));
   if(!orders.length)return;
@@ -239,7 +258,10 @@ function render(){
   const calculated=planStarted&&!!result;
   const scroll=$('tableWrap'),offset=scroll.scrollTop,left=scroll.scrollLeft;
   const focus=document.activeElement,wasFocused=focus?.matches('#orderRows input[type=checkbox]')?focus.dataset.id:null;
-  $('empty').hidden=true;$('workspace').hidden=false;
+  $('empty').hidden=true;$('workspace').hidden=false;$('forget').hidden=false;
+  const audit=report?.audit;
+  $('metrics').title=audit?'Страниц '+audit.pages+' · строк '+audit.counts.reduce((a,b)=>a+b,0)+' · повторов '+audit.duplicates+
+    (audit.total==null?' · контрольный итог в PDF не указан':' · всего по PDF '+audit.total):'';
   const dates=dispatch.dates.join(' · ');
   $('subtitle').innerHTML=(dates?'<span class="dates">'+esc(dates)+'</span>':'')+(report?'<span class="stamp">'+esc(report.stamp)+'</span>':'');
   $('metrics').innerHTML=calculated?'<span><b>'+result.report_count+'</b> вагонов в отчёте</span><span><b>'+result.empty_count+'</b> порожних ПВ</span>':'';
@@ -282,6 +304,11 @@ function render(){
   }).join('')||'<tr><td class="blank" colspan="'+(calculated?10:6)+'">'+empty+'</td></tr>';
   renderSelection();renderCompleted();renderReviews();switchPage(page);
   scroll.scrollTop=offset;scroll.scrollLeft=left;
+  saveSession();
+  const messages=[restored?'Работа восстановлена в этой вкладке. Проверьте время отчёта.':'',
+    oldReport?'Открыт более ранний PDF.':'',report?freshness(dispatch,report):'',...(report?.warnings||[]),
+    stored?'':'Сохранение в этой вкладке недоступно. После обновления потребуется загрузить файлы заново.'].filter(Boolean);
+  $('dataNotice').hidden=!messages.length;$('dataNotice').textContent=messages.join(' ');
   if(wasFocused)rowFor(wasFocused)?.querySelector('input')?.focus({preventScroll:true});
 }
 function timingBadges(o,r){
@@ -294,6 +321,11 @@ function timingBadges(o,r){
   return '<span class="timing" title="'+esc([o.note,o.load_date].filter(Boolean).join(' · '))+'">'+queue+date+'</span>';
 }
 function rowFor(id){return [...$('orderRows').querySelectorAll('tr.order')].find(row=>row.dataset.id===id);}
+function extraForm(id,review){
+  const fields=review.fields.map(f=>'<label>'+esc(f.label)+'<input type="number" step="1" min="0" max="'+f.max+'" required></label>').join('');
+  return '<form class="review-row extra" data-id="'+esc(id)+'"><span>Уже добавлено сверх '+review.prepared+' · всего '+review.required+'</span>'+fields+
+    '<button type="submit" class="secondary">Подтвердить количества</button></form>';
+}
 function detail(o,r){
   const picked=new Set(r.wagons.map(w=>w.number)),groups=new Map();
   for(const w of r.matching){
@@ -315,12 +347,15 @@ function detail(o,r){
   const notices=[...r.issues,...r.notices],q=r.innovation;
   if(r.unmatchedOwners.length)notices.unshift(ownerWarning(r.unmatchedOwners));
   const quotaText=q?(q.onlyUniversal||!q.limit?'Инновационные ФГК исключены':'Инновационные ФГК · лимит '+q.limit+' на станцию · назначено '+q.occupied+' · доступно по лимиту для наряда '+q.remaining):'';
+  const u=r.universal;
+  const universalText=u?'Универсальные ФГК · лимит '+(u.limit??'по наряду')+' · назначено '+u.occupied+' · доступно по лимиту для наряда '+u.remaining:'';
   const capText=r.ownerCaps?.length&&r.state!=='complete'?'Подбор / лимит   '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
   const meta=[o.order,o.railway,o.load_date,o.owners_raw,o.note].filter(Boolean);
   const checks='<p class="conditions">'+meta.map(esc).join(' · ')+'</p>'+
-    [capText,quotaText].filter(Boolean).map(x=>'<p class="limit">'+esc(x)+'</p>').join('')+
+    [capText,quotaText,universalText].filter(Boolean).map(x=>'<p class="limit">'+esc(x)+'</p>').join('')+
     (notices.length?'<div class="warnings">'+notices.map(i=>'<span>'+esc(i)+'</span>').join('')+
      (result.reviews.some(g=>g.options.some(x=>x.ids.includes(o.id)))?'<button class="subtle to-review" type="button">Сверить группы</button>':'')+'</div>':'')+
+    (r.extraReview?extraForm(o.id,r.extraReview):'')+
     (holds.has(o.id)?'<button class="secondary release" data-id="'+esc(o.id)+'">Подтвердить повторный подбор</button>':'')+
     (o.complex?'<div class="review-row"><label>Собственники через +<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc(ownerDrafts.get(o.id)??(reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div>':'');
   return '<section class="detail" aria-label="Подбор по заявке '+esc(o.request)+'">'+
@@ -384,7 +419,7 @@ function renderReviews() {
     (!count?'<p class="blank">Нет замечаний для сверки</p>':'')+
     (result.resolved.length?'<details id="matchedGroups" '+(keepOpen?'open':'')+'><summary>Сопоставленные группы <span>'+result.resolved.length+'</span></summary>'+result.resolved.map(renderGroup).join('')+'</details>':'');
 }
-for(const name of tabs)$(name+'Tab').addEventListener('click',()=>switchPage(name));
+for(const name of tabs)$(name+'Tab').addEventListener('click',()=>{switchPage(name);saveSession();});
 $('showNotes').addEventListener('click',()=>$('notesDialog').showModal());
 $('closeNotes').addEventListener('click',()=>$('notesDialog').close());
 $('notesDialog').addEventListener('click',e=>{
@@ -453,7 +488,7 @@ $('reviewArea').addEventListener('change',e=>{
 });
 $('orderRows').addEventListener('click',e=>{
   const pathSummary=e.target.closest('.group > summary');
-  if(pathSummary){const el=pathSummary.parentElement;openPaths.set(el.dataset.path,!el.open);return;}
+  if(pathSummary){const el=pathSummary.parentElement;openPaths.set(el.dataset.path,!el.open);saveSession();return;}
   if(e.target.closest('.to-review')){switchPage('review');$('reviewArea').scrollTop=0;return;}
   if(e.target.matches('.confirmOwners')) {
     const id=e.target.dataset.id, input=[...document.querySelectorAll('.ownerInput')].find(x=>x.dataset.id===id);
@@ -465,3 +500,41 @@ $('orderRows').addEventListener('click',e=>{
     holds.delete(e.target.dataset.id);recalc();
   }
 });
+
+$('orderRows').addEventListener('submit',e=>{
+  if(!e.target.matches('.extra'))return;
+  e.preventDefault();
+  const id=e.target.dataset.id;
+  const review=result?.rows.find(r=>r.id===id)?.extraReview;
+  const values=[...e.target.querySelectorAll('input')].map(el=>el.valueAsNumber);
+  if(!review||values.reduce((a,b)=>a+b,0)!==review.required){
+    notify('Сумма по собственникам должна совпадать с количеством добавленных вагонов.',true);return;
+  }
+  confirmedCounts[id]=values;notify('');recalc();
+});
+
+function saveSession(){
+  if(!dispatch)return;
+  stored=storeWork({dispatch,report,files,dispatchFingerprint,planStarted,page,orderFilter,oldReport,
+    selected:[...selected],completed:[...completed],holds:[...holds],openDetails:[...openDetails],openPaths:[...openPaths],
+    mappings,reviewed,history:restoring||historyOf(result)});
+}
+async function resume(){
+  const s=readWork();
+  if(!s)return;
+  dispatch=s.dispatch;report=s.report;files=s.files;dispatchFingerprint=s.dispatchFingerprint;
+  planStarted=s.planStarted;page=s.page;orderFilter=s.orderFilter;oldReport=s.oldReport;
+  selected=new Set(s.selected);completed=new Set(s.completed);holds=new Set(s.holds);
+  for(const id of s.openDetails)openDetails.add(id);
+  for(const [k,v] of s.openPaths)openPaths.set(k,v);
+  mappings=s.mappings;reviewed=s.reviewed;restoring=s.history;restored=true;
+  $('ordersFile').textContent=files.orders;$('reportFile').textContent=files.wagons;
+  syncFiles();await recalc();
+}
+$('forget').addEventListener('click',()=>{
+  if(!window.confirm('Очистить загруженные данные, отметки и подборку этой вкладки? Исходные файлы сохранятся.'))return;
+  dispatch=null;revision++;forgetWork();
+  try{sessionStorage.removeItem(completionKey);}catch{}
+  location.reload();
+});
+resume().catch(()=>{forgetWork();notify('Не удалось восстановить работу. Загрузите файлы заново.',true);});

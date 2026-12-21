@@ -1,64 +1,7 @@
-/** Local parsers. Input buffers never leave this module or browser memory. */
-export const clean=v=>String(v??'').replace(/\s+/gu,' ').trim();
-export const key=v=>clean(v).toLocaleLowerCase('ru').replace(/ё/g,'е');
-const ownerToken=v=>key(v).replace(/[\s.]+/gu,'');
-// The PDF distinguishes the wagon type in the owner label. Keep the
-// original label for display and the type check, but unify FGK ownership.
-const fgkInnov=/^фгка[гк]иннов(?:ац(?:ионн[а-я]*)?)?$/u;
-export const innovativeOwner=v=>fgkInnov.test(ownerToken(v));
-export function ownerKey(v){
-  const token=ownerToken(v);
-  if(innovativeOwner(v)||/^фгка[гк]$/u.test(token))return 'фгкаг';
-  // Abbreviation in the dispatch and full label in the PDF, confirmed by operator.
-  if(token==='тлрус'||token==='транлогрус')return 'транлогрус';
-  return token;
-}
-export const onlyUniversal=v=>/только\s+универсальн[а-я]*|иннов[а-я.]*\s*(?:вагон[а-я.]*\s*)?(?:не\s+(?:брать|берем|грузить|грузим|допуск[а-я]*)|запрещ[а-я]*)|(?:не\s+(?:брать|берем|грузить|грузим|допуск[а-я]*)|запрещ[а-я]*)\s+иннов[а-я.]*|без\s+иннов[а-я.]*/u.test(key(v));
-export const directionKey=v=>key(v).replace(/\s*\(\s*\d+\s*\)\s*$/u,'').trim();
-export function fractionKey(v){
-  let s=key(v).replace(/\s/gu,'').replace(/[–—]/gu,'-');
-  return s.includes('бх')?'бх':s.replace(/^щ(?:ебень)?/u,'').replace(/[/*]/gu,'-').replace(/,/g,'.');
-}
-export function ownerParts(v){
-  const raw=clean(v), complex=/\d|\(|\)|оборудован|подход/iu.test(raw);
-  const owners=[...new Set(raw.split(/[+;]/u).filter(x=>!/оборудован/iu.test(x)).map(x=>x.trim().replace(/^\d+\s*:\s*/u,'').replace(/^\d+\s*(?:ваг\.?\s*)?/iu,'').replace(/\s*\([^)]*\)\s*$/u,'').trim()).filter(Boolean))];
-  return {owners,complex};
-}
-/** Recognize explicit owner quantities, not arbitrary numbers in free text.
- * Additional quotas are caps on the new pick, not on the original group.
- * Whole-order quotas describe the completed composition. */
-export function ownerLimits(value,quantity){
-  const raw=clean(value);
-  if(!/\d/u.test(raw))return null;
-  const invalid={mode:'unresolved'};
-  const parts=raw.split(/[+;]/u).map(clean);
-  if(parts.some(x=>!x))return invalid;
-  let mode='total',prepared=0;
-  const base=parts[0]?.match(/^(\d+)\s*(?:ваг(?:\.|онов|она|он)?\s*)?(?:оборудован[а-я]*|нагружен[а-я]*|погружен[а-я]*)\.?$/iu);
-  if(base){mode='additional';prepared=Number(base[1]);parts.shift();}
-  if(!parts.length||!Number.isSafeInteger(prepared)||prepared<0||prepared>quantity)return invalid;
-  const expected=quantity-prepared;
-  const header=parts[0].match(/^(\d+)\s*:\s*/u);
-  if(header){
-    if(Number(header[1])!==expected)return invalid;
-    parts[0]=parts[0].slice(header[0].length);
-  }
-  const limits=new Map();
-  for(const part of parts){
-    const m=part.match(/^(\d+)\s*(?:ваг\.\s*|ваг(?:онов|она|он)?\s+)?(.+)$/iu);
-    if(!m||/\([^)]*\d[^)]*\)/u.test(m[2]))return invalid;
-    const count=Number(m[1]),label=clean(m[2].replace(/\s*\([^)]*\)\s*$/u,''));
-    // Do not guess whether extra text or numbers are a quota expression.
-    if(!Number.isSafeInteger(count)||count<0||count>quantity||!label||/\d|[:()=<>/]|оборудован|нагружен|не более|только/iu.test(label))return invalid;
-    const k=ownerKey(label);
-    if(!k)return invalid;
-    const prev=limits.get(k);
-    limits.set(k,{key:k,label:prev?.label??label,count:(prev?.count??0)+count});
-  }
-  const entries=[...limits.values()];
-  if(entries.reduce((n,x)=>n+x.count,0)!==expected)return invalid;
-  return {mode,prepared,entries};
-}
+import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=11';
+import {orderTiming,parseStamp} from './timing.mjs?v=11';
+export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=11';
+export {orderTiming} from './timing.mjs?v=11';
 const MAX=30*1024*1024, TOTAL=100*1024*1024;
 function bytes(data){const b=new Uint8Array(data);if(!b.length||b.length>MAX)throw Error('Файл пуст или больше 30 МБ.');return b;}
 function xml(data,saxLib){
@@ -115,23 +58,6 @@ export function zipReader(data){
     return utf8.decode(out);
   }
   return {get,has:name=>entries.has(name)};
-}
-// Queue and strict window are independent, even when both occur in one note.
-export function orderTiming(o){
-  const note=key(o.note).replace(/№/gu,'#').normalize('NFKC').toLowerCase();
-  const roman=['','i','ii','iii','iv','v','vi','vii','viii','ix','x'];
-  const token=note.match(/(?:^|[^\p{L}\d])([ivx]+|[1-9]\d?)(?:\s*[-–]?\s*(?:я|ая|й|ой))?\s*очередь(?!\p{L})/u)?.[1]
-    ??note.match(/(?:^|[^\p{L}])очередь\s*[:№#]?\s*([ivx]+|[1-9]\d?)(?![\p{L}\d])/u)?.[1];
-  const queue=Number(token)||Math.max(0,roman.indexOf(token));
-  const queueLabel=queue?(roman[queue]?.toUpperCase()||queue)+' очередь':'';
-  const strict=/(?:^|[^\p{L}])строго(?!\p{L})/u;
-  const line=[note,key(o.load_date)].find(s=>strict.test(s));
-  if(!line)return {queue,queueLabel};
-  const source=line.replace(strict,' ').trim();
-  const text=/\d\s*[./]\s*\d/u.test(source)?source:key(o.load_date);
-  const dates=[...text.matchAll(/(?<![\d./])(?:(\d{1,2})(?:[./](\d{1,2})(?:[./](\d{4}))?)?\s*[-–—]\s*)?(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?(?!\d|[./]\d)/gu)];
-  const window=dates.length===1&&!/(?:^|\s)(?:до|после|с|не ранее|не позднее)\s+\d/u.test(text)?dates[0]:null;
-  return {queue,queueLabel,strictLabel:window?'Строго '+window[0].replace(/\s*[-–—]\s*/gu,'–'):'Строго · сверить',window:window?.slice(1).map(n=>n==null?null:Number(n))??null};
 }
 async function getRows(data,name,saxLib){
   const z=zipReader(data), out=[];
@@ -203,9 +129,11 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
       if(!row.destination||!row.fraction||!owners.length||!row.kind)throw Error('Неполные данные наряда: строка '+rowno);
       orders.push({...row,id:sheet+':'+rowno,request:req.replace(/\.0$/u,''),quantity:qty,owners,complex,section,timing:orderTiming(row)});
     }else{
+      if(get('destination')&&get('owners_raw')&&/^\d+$/u.test(get('quantity')))
+        throw Error('Строка '+rowno+' похожа на наряд, но номер заявки не распознан. Проверьте разнарядку.');
       const c=get('request');if(c){if(/\d{2}\.\d{2}\.\d{4}/u.test(c))dates.push(c);else if(/(?:вагон|долгосто|не более|заказ|иннов|только\s+универсальн)/iu.test(c))notes.push(c);else if(c.length<=100)section=c;}
       // Quota instructions may also occupy merged cells outside the request column.
-      for(const value of cells)if(/иннов|только\s+универсальн/iu.test(value))notes.push(value);
+      for(const value of cells)if(/иннов|универсальн/iu.test(value))notes.push(value);
     }
   }
   if(!orders.length)throw Error('Не найдено ни одной строки наряда. Проверьте формат разнарядки.');
@@ -214,14 +142,39 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
 
 export async function readWagons(data,pdf,onProgress=()=>{}){
   const doc=await pdf.getDocument({data:bytes(data),isEvalSupported:false,useSystemFonts:true,disableFontFace:true,useWasm:false}).promise;
-  const wagons=new Map();let stamp='';
+  const wagons=new Map(),warnings=[],counts=[];
+  let stamp='',clock=null,total=null,duplicates=0,joined=0;
+  const pages=doc.numPages;
   try{
     if(!doc.numPages||doc.numPages>300)throw Error('Неверное количество страниц PDF.');
     for(let pageNo=1;pageNo<=doc.numPages;pageNo++){
       onProgress(pageNo,doc.numPages);
       const page=await doc.getPage(pageNo), content=await page.getTextContent();
       const items=content.items.filter(i=>i.str?.trim()&&i.transform).map(i=>({s:clean(i.str),x:i.transform[4],y:i.transform[5],cx:i.transform[4]+i.width/2,w:i.width}));
-      if(!stamp)stamp=items.find(i=>key(i.s).includes('простой вагонов на'))?.s||'';
+      // Some exports print the timestamp on the cover only, others on each page.
+      const lines=[];
+      for(const it of items.slice().sort((a,b)=>b.y-a.y||a.x-b.x)){
+        let line=lines.at(-1);
+        if(!line||Math.abs(line.y-it.y)>1.5){line={y:it.y,items:[]};lines.push(line);}
+        line.items.push(it);
+      }
+      for(const line of lines){
+        const value=clean(line.items.sort((a,b)=>a.x-b.x).map(i=>i.s).join(' '));
+        if(/простой вагонов на/iu.test(value)){
+          const parsed=parseStamp(value);
+          if(!parsed)throw Error('Страница '+pageNo+'. Не распознаны дата и время отчёта.');
+          if(clock&&(['day','month','hour','minute'].some(k=>clock[k]!==parsed[k])||
+            clock.year&&parsed.year&&clock.year!==parsed.year))
+            throw Error('Страница '+pageNo+'. В одном PDF разные даты или время отчёта.');
+          if(!clock||parsed.year){clock=parsed;stamp=value;}
+        }
+        const count=value.match(/^(?:всего|итого)\s+(?:вагонов|ваг\.?)\s*[:=—–-]?\s*(\d+)\s*$/iu);
+        if(count){
+          if(total!=null&&total!==Number(count[1]))throw Error('Противоречивые итоги PDF.');
+          total=Number(count[1]);
+        }
+      }
+      if(!clock)throw Error('На первой странице PDF нет даты и времени отчёта.');
       const owner=items.find(i=>key(i.s)==='владелец');
       if(!owner)throw Error('Страница '+pageNo+': не найдена шапка таблицы. Нужен текстовый PDF-отчёт.');
       const heads=items.filter(i=>Math.abs(i.y-owner.y)<14);
@@ -230,28 +183,38 @@ export async function readWagons(data,pdf,onProgress=()=>{}){
       const headers=[owner,nums[0],h('Вид'),h('Разме'),h('испр'),h('Дата'),h('Время'),h('Простой,'),h('Пере-й,'),h('Вид груза'),h('Направление'),h('Станция'),h('Путь'),h('Клиент'),nums[1],nums[2]];
       if(headers.some(x=>!x)||headers.some((x,i)=>i>0&&x.cx<=headers[i-1].cx))throw Error('Страница '+pageNo+': изменилась структура таблицы.');
       const bottom=Math.min(...headers.map(x=>x.y))-2.5;
-      const byY=[];
-      for(const item of items.filter(i=>i.y<bottom).sort((a,b)=>b.y-a.y||a.x-b.x)){
-        let r=byY.at(-1);if(!r||Math.abs(r.y-item.y)>1.5){r={y:item.y,items:[]};byY.push(r);}r.items.push(item);
-      }
+      const byY=lines.filter(line=>line.y<bottom);
       const col=it=>headers.reduce((best,h,i)=>Math.abs(h.cx-it.cx)<Math.abs(headers[best].cx-it.cx)?i:best,0);
       let found=0;
       for(const line of byY){
         const arr=Array.from({length:16},()=>[]);
         for(const it of line.items.sort((a,b)=>a.x-b.x))arr[col(it)].push(it.s);
         const row=arr.map(a=>a.join(' '));
-        if(!/^\d{8}$/u.test(row[1])){if(/\d{5,}/u.test(row[1]))throw Error('Страница '+pageNo+': номер вагона не распознан.');continue;}
+        const numberText=row[1].replace(/\s/gu,'');
+        if(!/^\d{8}$/u.test(numberText)){
+          const summary=/^(?:итог|всего|страниц)/iu.test(line.items[0]?.s||'');
+          if(!summary&&(/\d{4}/u.test(numberText)||row[2]&&row[4]||row[7]&&row[9]&&row[12]))
+            throw Error('Страница '+pageNo+'. Номер вагона не распознан в строке '+(found+1)+'. Проверьте PDF.');
+          continue;
+        }
+        if(numberText!==row[1])joined++;
+        row[1]=numberText;
         const [owner,number,kind,mark,state,date,time,hours,,cargo,direction,station,path]=row;
         if(!owner||!kind||!state||!cargo||!path||!/^\d+$/u.test(hours))throw Error('Страница '+pageNo+': неполные данные вагона '+number);
         const w={number,owner,kind,state,arrival:date+' '+time,hours:Number(hours),cargo,direction,station,path:path.replace(/^путь\s+/iu,''),mark};
         if(!Number.isSafeInteger(w.hours)||w.hours>10000000)throw Error('Неверный простой.');
         if(wagons.has(number)&&JSON.stringify(wagons.get(number))!==JSON.stringify(w))throw Error('Противоречивые записи вагона '+number);
+        if(wagons.has(number))duplicates++;
         wagons.set(number,w);found++;
       }
       if(!found)throw Error('Страница '+pageNo+': не найдено ни одного вагона.');
-      page.cleanup();
+      counts.push(found);page.cleanup();
     }
   }finally{await doc.destroy();}
   if(!stamp||!wagons.size)throw Error('Не найден отчёт «Простой вагонов» с датой.');
-  return {wagons:[...wagons.values()],stamp};
+  if(total!=null&&total!==wagons.size)throw Error('В PDF указано '+total+' вагонов, распознано '+wagons.size+'. Проверьте отчёт.');
+  if(duplicates)warnings.push('Повторные строки учтены один раз. Повторов '+duplicates+'.');
+  if(joined)warnings.push('Восстановлены номера с пробелами. Количество '+joined+'.');
+  return {wagons:[...wagons.values()],stamp,warnings,audit:{pages,counts,total,duplicates,joined}};
+
 }
