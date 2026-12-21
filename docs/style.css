@@ -88,6 +88,15 @@ h2{font-size:22px;font-weight:650;letter-spacing:-.4px}
 .actions{padding:5px 0}
 .hint{color:#395971;background:#eff7fd;padding:9px 18px;font-size:13px}
 #ordersPanel{display:flex;flex-direction:column;flex:1;min-height:0}
+#orderFilters{display:flex;align-items:center;gap:4px;padding:6px 13px;background:#f7f9fb;flex-wrap:wrap}
+#orderFilters button{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:5px;font-size:12.5px;line-height:1.35;color:#41596b}
+#orderFilters button:hover{background:#e8eff5}
+#orderFilters button[aria-pressed=true]{color:white;background:#235675}
+#orderFilters [data-filter=possible]::before,#orderFilters [data-filter=partial]::before,#orderFilters [data-filter=complete]::before{content:"";width:7px;height:7px;border-radius:50%;background:#2982ce}
+#orderFilters [data-filter=partial]::before{background:#dfa339}
+#orderFilters [data-filter=complete]::before{background:#23946d}
+#orderFilters button[aria-pressed=true]::before{box-shadow:0 0 0 1px #fffc}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .table-wrap,.page{overflow:auto;overscroll-behavior:contain;flex:1 1 0;min-height:0;scrollbar-color:#abbac7 transparent;overflow-anchor:none}
 table{width:100%;border-spacing:0;border-collapse:separate;table-layout:fixed;text-align:left}
 #orders{min-width:1140px;font-size:13px}
@@ -96,7 +105,11 @@ th,td{font-weight:400;padding:0 12px;vertical-align:middle}
 th{font-weight:600}
 #orders>thead th{position:sticky;top:0;z-index:2;height:39px;background:var(--navy);color:#fff;font-size:12.5px;white-space:nowrap}
 .check{width:45px;padding:0;text-align:center}
-.ref{width:17%}.dest{width:23%}.frac{width:8%}.qty{width:128px}.avail{width:92px}.readiness{width:224px}
+.ref{width:16%}.dest{width:21%}.frac{width:8%}.qty{width:128px}.avail{width:92px}
+.picked-col{width:105px}.deficit-col{width:88px}.readiness{width:136px}
+.proposal b{color:#135ea4}
+.estimate{color:var(--muted)}
+.partial .shortage,.short .shortage{font-weight:600}
 .preparation .ref{width:22%}.preparation .dest{width:29%}.preparation .qty{width:95px}.preparation .frac{width:10%}
 .numeric{text-align:right;white-space:nowrap}
 input[type=checkbox]{width:16px;height:16px;vertical-align:middle;margin:0;accent-color:var(--blue)}
@@ -112,13 +125,13 @@ input[type=checkbox]{width:16px;height:16px;vertical-align:middle;margin:0;accen
 .pair>span:first-child,.pair>strong{flex-shrink:0;max-width:100%}
 .minor,.plan{color:var(--muted)}
 .minor{font-size:12px}
-.statusline{gap:6px;min-height:26px}
+.statusline{gap:4px;min-height:26px}
 .complete{--accent:#23946d;--tone:#126d50;--fill:#e2f5ed}
 .possible{--accent:#2982ce;--tone:#135ea4;--fill:#e4f1ff}
 .partial{--accent:#dfa339;--tone:#885400;--fill:#fff2d6}
 .short{--accent:#d36964;--tone:#a43b35;--fill:#feebea}
 .review{--accent:#9460ce;--tone:#7347a6;--fill:#f1e9ff}
-.state{display:inline-flex;align-items:center;gap:7px;color:var(--tone);background:var(--fill);font-size:12px;font-weight:600;line-height:1.4;border-radius:5px;padding:4px 8px;white-space:nowrap}
+.state{display:inline-flex;align-items:center;justify-content:center;min-width:62px;gap:4px;color:var(--tone);background:var(--fill);font-size:12px;font-weight:600;line-height:1.4;border-radius:5px;padding:4px 8px;white-space:nowrap}
 .state b{font-weight:700}
 .flag{color:#9e4f09;font-weight:800;font-size:15px}
 .fold{height:24px;width:24px;flex:none;margin-left:auto;border-radius:4px;color:var(--blue)}
@@ -175,13 +188,14 @@ dialog h2{font-size:18px}
 #notesArea li{padding:5px 0}
 #notesArea li::marker{color:var(--teal)}
 @media(min-width:1550px){
-  #orders{font-size:14px}.ref{width:16%}.dest{width:24%}.minor{font-size:12.5px}
-  .readiness{width:245px}.state{font-size:12.5px}.avail{width:108px}
+  #orders{font-size:14px}.ref{width:16%}.dest{width:22%}.minor{font-size:12.5px}
+  .readiness{width:146px}.state{font-size:12.5px}.avail{width:100px}.picked-col{width:110px}.deficit-col{width:96px}
 }
 @media(max-width:1450px){
   .pair{display:block;line-height:1.25}.minor{margin-top:2px}
-  .ref{width:13%}.dest{width:19%}.frac{width:9%}
-  #orders{min-width:1050px}.readiness{width:222px}
+  .ref{width:12%}.dest{width:18%}.frac{width:8%}
+  #orders{min-width:1030px}.readiness{width:126px}
+  .qty{width:115px}.avail{width:86px}.picked-col{width:96px}.deficit-col{width:78px}
   .order>td{height:44px}
   th,td{padding-inline:9px}
 }
@@ -213,6 +227,8 @@ dialog h2{font-size:18px}
 }
 .mobile-label{display:none}
 @media(max-width:740px){
+  #orderFilters{padding:5px 7px;gap:3px}
+  #orderFilters button{padding:5px 7px;font-size:12px;flex:auto;justify-content:center}
   #orders,#orders.preparation,#orders>tbody,#orders>thead,.inline,.inline>td{display:block;width:100%;min-width:0}
   #orders>thead{position:sticky;top:0;z-index:2;background:var(--navy)}
   #orders>thead>tr{display:flex;align-items:center}
@@ -231,12 +247,15 @@ dialog h2{font-size:18px}
   .order>td:nth-child(5){grid-area:owner;color:var(--muted)}
   .order>td:nth-child(6){grid-area:qty;text-align:left}
   .order>td:nth-child(7){grid-area:free}
-  .order>td:nth-child(8){grid-area:status}
+  #orders:not(.preparation) .order{grid-template-areas:"sel destination status" "sel number fraction" "sel owner owner" "sel qty free" "sel proposal shortage"}
+  .order>td:nth-child(8){grid-area:proposal;text-align:left}
+  .order>td:nth-child(9){grid-area:shortage}
+  .order>td:nth-child(10){grid-area:status}
   .order.selected,.order.selected:hover{background:var(--tint)}
   .order:hover>td,.order.selected>td,.order.selected:hover>td{background:transparent}
   .pair{display:flex;gap:5px;flex-wrap:wrap}
   .pair .minor{margin:0}
-  .state{font-size:11px;gap:4px;padding:3px 5px}
+  .state{font-size:11px;min-width:52px;gap:3px;padding:3px 5px}
   .statusline{justify-content:end;gap:2px;min-height:20px}
   .fold{width:18px;height:20px}
   .mobile-label{display:inline;color:var(--muted)}
@@ -262,9 +281,11 @@ dialog h2{font-size:18px}
   .wagons td:nth-child(3):after{content:" ч"}
   .tabs{gap:12px}
 }
+@media(max-width:480px){
+  #orderFilters button:nth-last-child(-n+2){flex-basis:40%}
+}
 @media(max-width:380px){
   .tabs{gap:9px}.tabs button{font-size:12px;gap:3px}.tabs span{padding-inline:3px}
-  .state{flex-direction:column;align-items:flex-end;gap:0}
   .file-icon{display:none}#empty .upload{flex-wrap:wrap}
 }
 @media(max-width:740px){

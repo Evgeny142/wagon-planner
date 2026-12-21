@@ -5,7 +5,7 @@ pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.me
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pct = n => n == null ? '—' : new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1}).format(n)+'%';
-const stateLabels = {complete:'Собран',possible:'Можно собрать',partial:'Частично',short:'Нет подборки',review:'Сверить'};
+const stateLabels = {complete:'Собран',possible:'Можно собрать',partial:'Частично',short:'Нет подходящих свободных вагонов',review:'Требуется сверка'};
 let dispatch=null, report=null, result=null, selected=new Set(), mappings={}, reviewed={}, holds=new Set(), completed=new Set(), dispatchFingerprint=null, revision=0;
 let planStarted=false;
 const openDetails=new Set(),openPaths=new Map();
@@ -111,7 +111,7 @@ async function recalc(previous=null) {
     if(seq===revision) { planStarted=false;result=null;notify(e.message,true);render(); }
   } finally {if(seq===revision)$('workspace').setAttribute('aria-busy','false');}
 }
-let page='orders';
+let page='orders',orderFilter='all';
 const ownerDrafts=new Map();
 const tabs=['orders','review','completed'];
 function switchPage(next){
@@ -150,24 +150,33 @@ function toggle(id,checked){
   renderSelection();
   recalc();
 }
+// Filtering changes the visible rows only. Hidden selections stay in makePlan.
+function visibleIds(){
+  return [...$('orderRows').querySelectorAll('tr.order')].map(tr=>tr.dataset.id);
+}
 function renderSelection(){
-  const count=activeOrders().length;
+  const ids=visibleIds(),count=ids.length;
+  const marked=ids.filter(id=>selected.has(id)).length;
+  const hidden=selected.size-marked;
   $('selectionActions').hidden=!selected.size;
-  $('selectionText').textContent='Выбрано '+selected.size;
+  $('selectionText').textContent='Выбрано '+selected.size+(hidden?' (скрыто '+hidden+')':'');
+  $('removeCompleted').disabled=!marked;
+  $('removeCompleted').title='Убрать только отмеченные наряды, видимые в таблице';
+  $('clear').title='Снять выбор со всех нарядов, включая скрытые фильтром';
   $('selectionText').title=planStarted?'В совместной подборке каждый вагон учитывается один раз':'Отмечены наряды для исключения из расчёта';
   $('startCalculation').hidden=planStarted||!report;
   $('startCalculation').disabled=!!selected.size||!count;
   $('selectAll').disabled=!count;
-  $('selectAll').checked=count>0&&selected.size===count;
-  $('selectAll').indeterminate=selected.size>0&&selected.size<count;
+  $('selectAll').checked=count>0&&marked===count;
+  $('selectAll').indeterminate=marked>0&&marked<count;
 }
 function archiveSelected() {
-  const orders=activeOrders().filter(o=>selected.has(o.id));
+  const visible=new Set(visibleIds());
+  const orders=activeOrders().filter(o=>selected.has(o.id)&&visible.has(o.id));
   if(!orders.length)return;
   if(planStarted&&orders.some(o=>result?.rows.find(x=>x.id===o.id)?.state!=='complete')&&
       !window.confirm('Некоторые выбранные наряды не подтверждены отчётом как полностью собранные. Убрать выбранные наряды ('+orders.length+') как выполненные?'))return;
-  for(const o of orders)completed.add(o.id);
-  selected.clear();openDetails.clear();
+  for(const o of orders){completed.add(o.id);selected.delete(o.id);openDetails.delete(o.id);}
   saveCompleted();
   renderSelection();
   recalc();
@@ -215,6 +224,17 @@ function renderOwnerWarnings(rows){
   }).join('');
   return {count:byKey.size,html:'<h2 class="section-title">Собственники без совпадений в PDF</h2><p class="owner-help">Сверьте названия. Возможно, в отчёте нет вагонов этих собственников.</p>'+items};
 }
+function statusBadge(r){
+  const label=esc(stateLabels[r.state]);
+  const content=r.state==='review'?'Сверить':
+    (r.state==='complete'?'<span aria-hidden="true">✓</span>':'')+'<b>'+pct(r.possible_pct)+'</b>';
+  return '<span class="state" title="'+label+'">'+content+'<span class="sr-only"> '+label+'</span></span>';
+}
+function pickCount(r,checked){
+  if(r.state==='complete'||r.state==='review')return '—';
+  if(checked)return '<b>'+r.proposed+'</b>';
+  return r.proposed?'<span class="estimate" title="Прогноз до выбора наряда">до '+r.proposed+'</span>':'0';
+}
 function render(){
   const calculated=planStarted&&!!result;
   const scroll=$('tableWrap'),offset=scroll.scrollTop,left=scroll.scrollLeft;
@@ -226,7 +246,9 @@ function render(){
   $('preparationHint').hidden=calculated;
   $('preparationHint').textContent='Отметьте и уберите выполненные наряды. '+(report?'Затем нажмите «Рассчитать».':'Затем загрузите PDF-отчёт для расчёта.');
   $('quantityHead').textContent=calculated?'Собрано / план':'Нужно';
-  for(const id of ['availableHead','possibleHead'])$(id).hidden=!calculated;
+  for(const id of ['availableHead','pickedHead','deficitHead','possibleHead','orderFilters'])$(id).hidden=!calculated;
+  if(!calculated)orderFilter='all';
+  for(const button of $('orderFilters').children)button.setAttribute('aria-pressed',String(button.dataset.filter===orderFilter));
   $('orders').className=calculated?'':'preparation';
   $('showNotes').hidden=!dispatch.notes.length;
   $('notesCount').textContent=dispatch.notes.length;
@@ -234,13 +256,16 @@ function render(){
   const orders=activeOrders();
   $('ordersCount').textContent=orders.length;
   const byId=new Map((result?.rows||[]).map(r=>[r.id,r]));
-  $('orderRows').innerHTML=orders.map(o=>{
+  const visible=orders.filter(o=>orderFilter==='all'||(orderFilter==='selected'?selected.has(o.id):byId.get(o.id)?.state===orderFilter));
+  const empty=!orders.length?'Все наряды убраны. Восстановить их можно в разделе «Выполненные».':
+    orderFilter==='selected'?'Нет выбранных нарядов. Откройте «Все» и отметьте нужные строки.':'По этому фильтру нарядов нет.';
+  $('orderRows').innerHTML=visible.map(o=>{
     const r=calculated?byId.get(o.id):null,checked=selected.has(o.id);
     const id=esc(o.id),dest=r?matchedDestination(o,result.resolved):o.destination;
     const sub=[o.railway,o.load_date].filter(Boolean).join(' · '),badges=timingBadges(o,r);
     const label=esc(dest+' · '+o.request+' · '+o.order);
     const expanded=r&&checked&&openDetails.has(o.id);
-    const status=r?'<span class="state">'+(r.possible_pct!=null?'<b>'+pct(r.possible_pct)+'</b>':'')+esc(stateLabels[r.state])+'</span>':'';
+    const status=r?statusBadge(r):'';
     const warning=r&&r.state!=='review'&&r.notices.length?'<span class="flag" title="'+esc([...r.issues,...r.notices].join(' · '))+'" aria-label="Есть замечания">!</span>':'';
     return '<tr class="order '+(r?.state||'')+(checked?' selected':'')+'" data-id="'+id+'">'+
       '<td class="check"><input aria-label="Выбрать '+label+'" type="checkbox" data-id="'+id+'" '+(checked?'checked':'')+'></td>'+
@@ -248,10 +273,13 @@ function render(){
       '<td><div class="pair"><strong title="'+esc(dest)+'">'+esc(dest)+'</strong>'+(badges||'<span class="minor" title="'+esc(sub)+'">'+esc(sub)+'</span>')+'</div></td>'+
       '<td>'+esc(o.fraction)+'</td><td>'+ownerCell(o,r)+'</td>'+
       '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+'</td>'+
-      (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'?'—':r.available)+'</td><td><div class="statusline">'+status+warning+
+      (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'?'—':r.available)+'</td>'+
+      '<td class="numeric proposal"><span class="mobile-label">Подобрано </span>'+pickCount(r,checked)+'</td>'+
+      '<td class="numeric shortage"><span class="mobile-label">Дефицит </span>'+(r.deficit??'—')+'</td>'+
+      '<td><div class="statusline">'+status+warning+
       (checked?'<button type="button" class="fold" aria-label="'+(expanded?'Свернуть':'Развернуть')+' подбор · '+label+'" aria-expanded="'+!!expanded+'" data-id="'+id+'"></button>':'')+'</div></td>':'')+'</tr>'+
-      (expanded?'<tr class="inline"><td colspan="8">'+detail(o,r)+'</td></tr>':'');
-  }).join('')||'<tr><td class="blank" colspan="'+(calculated?8:6)+'">Все наряды убраны. Восстановить их можно в разделе «Выполненные».</td></tr>';
+      (expanded?'<tr class="inline"><td colspan="10">'+detail(o,r)+'</td></tr>':'');
+  }).join('')||'<tr><td class="blank" colspan="'+(calculated?10:6)+'">'+empty+'</td></tr>';
   renderSelection();renderCompleted();renderReviews();switchPage(page);
   scroll.scrollTop=offset;scroll.scrollLeft=left;
   if(wasFocused)rowFor(wasFocused)?.querySelector('input')?.focus({preventScroll:true});
@@ -368,7 +396,7 @@ $('reviewArea').addEventListener('click',async e=>{
   const btn=e.target.closest('.locate');
   if(!btn)return;
   const id=btn.dataset.id;
-  selected.add(id);switchPage('orders');await recalc();
+  orderFilter='all';selected.add(id);switchPage('orders');await recalc();
   const row=rowFor(id);
   row?.scrollIntoView({block:'start',inline:'nearest'});
   row?.querySelector('input')?.focus({preventScroll:true});
@@ -390,9 +418,18 @@ $('orderRows').addEventListener('click',e=>{
   if(row)toggle(row.dataset.id,!selected.has(row.dataset.id));
 });
 $('completedRows').addEventListener('click',e=>{const button=e.target.closest('.restore-order');if(button)restoreOrder(button.dataset.id);});
+$('orderFilters').addEventListener('click',e=>{
+  const button=e.target.closest('button[data-filter]');
+  if(!button||button.dataset.filter===orderFilter)return;
+  orderFilter=button.dataset.filter;
+  $('tableWrap').scrollTop=0;
+  render();
+});
 $('selectAll').addEventListener('change',e=>{
-  if(!e.target.checked)openDetails.clear();
-  selected=new Set(e.target.checked?activeOrders().map(o=>o.id):[]);
+  for(const id of visibleIds()){
+    if(e.target.checked)selected.add(id);
+    else {selected.delete(id);openDetails.delete(id);}
+  }
   renderSelection();recalc();
 });
 $('clear').addEventListener('click',()=>{selected.clear();openDetails.clear();renderSelection();recalc();});

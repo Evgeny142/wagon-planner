@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Подбор вагонов</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="./style.css?v=20261219-queue8">
+<link rel="stylesheet" href="./style.css?v=20261221-filters10">
 <script src="./vendor/sax.js" defer></script>
-<script type="module" src="./app.js?v=20261219-manual9"></script>
+<script type="module" src="./app.js?v=20261221-filters10"></script>
 </head>
 <body>
 <header class="topbar">
@@ -62,14 +62,23 @@
     </div>
     <section id="ordersPanel" aria-labelledby="ordersTab">
       <p id="preparationHint" class="hint" hidden></p>
+      <div id="orderFilters" role="group" aria-label="Фильтр нарядов" hidden>
+        <button type="button" data-filter="all" aria-pressed="true">Все</button>
+        <button type="button" data-filter="selected" aria-pressed="false">Выбранные</button>
+        <button type="button" data-filter="possible" aria-pressed="false">Можно собрать</button>
+        <button type="button" data-filter="partial" aria-pressed="false">Частично</button>
+        <button type="button" data-filter="complete" aria-pressed="false">Собранные</button>
+      </div>
       <div class="table-wrap" id="tableWrap" tabindex="0" aria-label="Таблица нарядов">
         <table id="orders">
           <thead><tr>
-            <th class="check"><input aria-label="Выбрать все наряды" id="selectAll" type="checkbox"></th>
+            <th class="check"><input aria-label="Выбрать все видимые наряды" id="selectAll" type="checkbox"></th>
             <th class="ref">Заявка / наряд</th><th class="dest">Направление</th><th class="frac">Фракция</th><th>Собственники</th>
             <th id="quantityHead" class="numeric qty">Нужно</th>
             <th id="availableHead" class="numeric avail" hidden title="Подходящие вагоны за вычетом тех, что подобраны для других выбранных нарядов">Доступно</th>
-            <th id="possibleHead" class="readiness" hidden title="С учётом подобранных вагонов">Готовность</th>
+            <th id="pickedHead" class="numeric picked-col" hidden title="Для выбранных нарядов показана подборка, для остальных — прогноз">Подобрано</th>
+            <th id="deficitHead" class="numeric deficit-col" hidden title="Сколько вагонов не хватит после подбора">Дефицит</th>
+            <th id="possibleHead" class="readiness" hidden title="Возможная комплектация с учётом подобранных вагонов">Возможно</th>
           </tr></thead>
           <tbody id="orderRows"></tbody>
         </table>
