@@ -1,10 +1,10 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders,readWagons,ownerKey} from './importers.mjs?v=12';
-import {reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './groups.mjs?v=12';
-import {reportTime,freshness} from './timing.mjs?v=12';
-import {calculator} from './background.mjs?v=12';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=12';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=12',import.meta.url),{type:'module'}));
+import {readOrders,readWagons,ownerKey,outstayAllowed} from './importers.mjs?v=13';
+import {reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './groups.mjs?v=13';
+import {reportTime,freshness} from './timing.mjs?v=13';
+import {calculator} from './background.mjs?v=13';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=13';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=13',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -274,7 +274,9 @@ function render(){
     (audit.total==null?' · контрольный итог в PDF не указан':' · всего по PDF '+audit.total):'';
   const dates=dispatch.dates.join(' · ');
   $('subtitle').innerHTML=(dates?'<span class="dates">'+esc(dates)+'</span>':'')+(report?'<span class="stamp">'+esc(report.stamp)+'</span>':'');
-  $('metrics').innerHTML=calculated?'<span><b>'+result.report_count+'</b> вагонов в отчёте</span><span><b>'+result.empty_count+'</b> порожних ПВ</span>':'';
+  const outstay=calculated&&result.outstay_count?
+    '<span title="'+(dispatch.outstay_allowed?'Подбор разрешён при совпадении собственника и остальных условий':'Нет разрешения в разнарядке')+'"><b>'+result.outstay_count+'</b> ПВ в отстое'+(dispatch.outstay_allowed?'':' · исключены')+'</span>':'';
+  $('metrics').innerHTML=calculated?'<span><b>'+result.report_count+'</b> вагонов в отчёте</span><span><b>'+result.empty_count+'</b> порожних ПВ</span>'+outstay:'';
   $('preparationHint').hidden=calculated;
   $('preparationHint').textContent='Отметьте и уберите выполненные наряды. '+(report?'Затем нажмите «Рассчитать».':'Затем загрузите PDF-отчёт для расчёта.');
   $('quantityHead').textContent=calculated?'Собрано / план':'Нужно';
@@ -298,13 +300,14 @@ function render(){
     const label=esc(dest+' · '+orderRef(o));
     const expanded=r&&checked&&openDetails.has(o.id);
     const status=r?statusBadge(r):'';
-    const warning=r&&r.state!=='review'&&r.notices.length?'<span class="flag" title="'+esc([...r.issues,...r.notices].join(' · '))+'" aria-label="Есть замечания">!</span>':'';
+    const surplus=r?.surplus?'<span class="surplus">Сверх плана +'+r.surplus+'</span>':'';
+    const warning=r&&r.state!=='review'&&r.notices.length>Number(!!r.surplus)?'<span class="flag" title="'+esc([...r.issues,...r.notices].join(' · '))+'" aria-label="Есть замечания">!</span>':'';
     return '<tr class="order '+(r?.state||'')+(checked?' selected':'')+'" data-id="'+id+'">'+
       '<td class="check"><input aria-label="Выбрать '+label+'" type="checkbox" data-id="'+id+'" '+(checked?'checked':'')+'></td>'+
       '<td><div class="pair"><span>'+esc(o.request||'Без номера')+'</span><span class="minor" title="'+esc(orderLabel(o))+'">'+esc(orderLabel(o))+'</span></div></td>'+
       '<td><div class="pair"><strong title="'+esc(dest)+'">'+esc(dest)+'</strong>'+(badges||'<span class="minor" title="'+esc(sub)+'">'+esc(sub)+'</span>')+'</div></td>'+
       '<td>'+esc(o.fraction)+'</td><td>'+ownerCell(o,r)+'</td>'+
-      '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+'</td>'+
+      '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+surplus+'</td>'+
       (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'?'—':r.available)+'</td>'+
       '<td class="numeric proposal"><span class="mobile-label">Подобрано </span>'+pickCount(r,checked)+'</td>'+
       '<td class="numeric shortage"><span class="mobile-label">Дефицит </span>'+(r.deficit??'—')+'</td>'+
@@ -532,7 +535,7 @@ function saveSession(){
 async function resume(){
   const s=readWork();
   if(!s)return;
-  dispatch=s.dispatch;report=s.report;files=s.files;dispatchFingerprint=s.dispatchFingerprint;
+  dispatch=s.dispatch;dispatch.outstay_allowed=outstayAllowed(dispatch.notes);report=s.report;files=s.files;dispatchFingerprint=s.dispatchFingerprint;
   planStarted=s.planStarted;page=s.page;orderFilter=s.orderFilter;oldReport=s.oldReport;
   selected=new Set(s.selected);completed=new Set(s.completed);holds=new Set(s.holds);
   for(const id of s.openDetails)openDetails.add(id);

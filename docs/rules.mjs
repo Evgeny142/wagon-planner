@@ -5,11 +5,15 @@ const ownerToken=v=>key(v).replace(/[\s.]+/gu,'');
 // original label for display and the type check, but unify FGK ownership.
 const fgkInnov=/^фгка[гк]иннов(?:ац(?:ионн[а-я]*)?)?$/u;
 export const innovativeOwner=v=>fgkInnov.test(ownerToken(v));
+// A client wagon is not released to the next owner until the PDF actually changes.
+export const awaitingTransfer=v=>ownerToken(v)==='собкл(снк)';
 export function ownerKey(v){
   const token=ownerToken(v);
   if(innovativeOwner(v)||/^фгка[гк]$/u.test(token))return 'фгкаг';
   // Abbreviation in the dispatch and full label in the PDF, confirmed by operator.
   if(token==='тлрус'||token==='транлогрус')return 'транлогрус';
+  if(token==='модум'||/^модум[-‐‑–—]транс$/u.test(token))return 'модум-транс';
+  if(/^снк[-‐‑–—]холдинг$/u.test(token))return 'снкхолдинг';
   return token;
 }
 export const onlyUniversal=v=>/^(?:0|ноль)$|(?:^|[^\d])0\s*(?:ваг[а-я.]*\s*)?иннов|иннов[а-я.]*\s*(?:вагон[а-я.]*\s*)?[:=—–-]?\s*0(?!\d)|только\s+универсальн[а-я]*|иннов[а-я.]*\s*(?:вагон[а-я.]*\s*)?(?:не\s+(?:брать|берем|грузить|грузим|допуск[а-я]*)|запрещ[а-я]*)|(?:не\s+(?:брать|берем|грузить|грузим|допуск[а-я]*)|запрещ[а-я]*)\s+иннов[а-я.]*|без\s+иннов[а-я.]*/u.test(key(v));

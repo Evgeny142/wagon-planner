@@ -1,10 +1,10 @@
-import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=12';
-import {orderTiming,reportDay,dateStatus,pickPriority} from './timing.mjs?v=12';
-import {matchGroups} from './groups.mjs?v=12';
-import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=12';
-import {older,optimal} from './allocation.mjs?v=12';
-import {verifyPlan} from './verify.mjs?v=12';
-export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=12';
+import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=13';
+import {orderTiming,reportDay,dateStatus,pickPriority} from './timing.mjs?v=13';
+import {matchGroups} from './groups.mjs?v=13';
+import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=13';
+import {older,optimal} from './allocation.mjs?v=13';
+import {verifyPlan} from './verify.mjs?v=13';
+export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=13';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 // Check the complete report, including already assigned and unavailable wagons.
@@ -88,6 +88,8 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
   }
   const rows=active.map(o=>{
     const id=o.id,actual=get(assigned,id).length,problem=get(issues,id),selected=selectedSet.has(id);
+    const surplus=Math.max(0,actual-o.quantity);
+    if(surplus)push(notices,id,'Сверх плана +'+surplus);
     const left={},info={};
     for(const type of ['innov','universal']){
       const q=o.station?.[type];
@@ -106,8 +108,8 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     const innovation=info.innov?{...info.innov,onlyUniversal:onlyUniversal(o.note)}:null;
     const ownerCaps=o.ownerLimits?.entries?.map(e=>({label:e.label,limit:ownerCap(o,e.key),picked:proposed.filter(w=>ownerKey(w.owner)===e.key).length}))??null;
     const unmatchedOwners=unmatchedLabels(reviewed[id]??o.owners,reportOwners);
-    return {id,dateStatus:o.dateStatus,unmatchedOwners,assigned:actual,available:pool.length,proposed:proposed.length,innovation,universal:info.universal??null,extraReview:o.extraReview,ownerCaps,current_pct:Math.round(1000*actual/o.quantity)/10,
-      possible_pct:problem.length?null:Math.round(1000*possible/o.quantity)/10,deficit:problem.length?null:Math.max(0,o.quantity-possible),
+    return {id,dateStatus:o.dateStatus,unmatchedOwners,assigned:actual,surplus,available:pool.length,proposed:proposed.length,innovation,universal:info.universal??null,extraReview:o.extraReview,ownerCaps,current_pct:Math.min(100,Math.round(1000*actual/o.quantity)/10),
+      possible_pct:problem.length?null:Math.min(100,Math.round(1000*possible/o.quantity)/10),deficit:problem.length?null:Math.max(0,o.quantity-possible),
       state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
       issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],wagons:selected?proposed:[],matching:selected?c:[]};
   });

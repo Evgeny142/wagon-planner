@@ -490,3 +490,59 @@ test('a late date does not erase the assembled group',()=>{
   const r=schedule([timed('a',1,'СТРОГО 18.12')],'20.12.2026',['a'],[wagon(1,'А',100,'Пункт А','Щ5/20')])[0];
   assert.equal(r.state,'complete');assert.equal(r.assigned,1);assert.deepEqual(r.notices,[]);
 });
+
+test('confirmed dispatch aliases keep distinct owners separate',()=>{
+  assert.equal(ownerKey('МОДУМ'),ownerKey('Модум-Транс'));
+  assert.equal(ownerKey('СНК-Холдинг'),ownerKey('СНК Холдинг'));
+  assert.equal(ownerKey('СНК‑Холдинг'),ownerKey('СНК Холдинг'));
+  const names=['КТЦ','Кузбтранцем','НОВА-ТРЭЙД','НОВОТРАНС','ППЖТ','ТСК Логистика','РефТранс',
+    'СОБ','СОБ КЛ','СОБ КЛ (СНК)','СНК Холдинг','Модум-Транс'];
+  assert.equal(new Set(names.map(ownerKey)).size,names.length);
+  const r=plan([order('a',2,['СНК-Холдинг','МОДУМ'])],[wagon(1,'СНК Холдинг',90),wagon(2,'Модум-Транс',110)],['a']).rows[0];
+  assert.deepEqual(r.unmatchedOwners,[]);
+  assert.deepEqual(r.wagons.map(w=>w.owner),['Модум-Транс','СНК Холдинг']);
+});
+test('a double-use wagon must actually change owner in the PDF, even if already empty',()=>{
+  const os=[order('a',1,['СНК-Холдинг'])];
+  const pending=wagon(1,'СОБ КЛ (СНК)',200);
+  const first=plan(os,[pending],['a']);
+  assert.equal(first.rows[0].available,0);
+  assert.equal(plan(os,[pending],['a'],{reviewed:{a:[pending.owner]}}).rows[0].proposed,0);
+  assert.equal(plan(os,[{...pending,cargo:'ОТСТОЙ'}],['a'],{outstay:true}).rows[0].proposed,0);
+  const next=plan(os,[{...pending,owner:'СНК Холдинг'}],['a'],{previous:first});
+  assert.equal(next.rows[0].wagons[0].number,pending.number);
+});
+test('surplus is actual stock, never a proposal or a negative deficit',()=>{
+  const orders=[order('a',2,['МОДУМ','Б']),order('b',1,['МОДУМ'],'Пункт Б')];
+  const group=['Б','Б','Модум-Транс'].map((owner,i)=>wagon(i+1,owner,20,'Пункт А','Щ5/20'));
+  const free=wagon(4,'Модум-Транс',44);
+  const p=plan(orders,[...group,free],['a','b']);
+  const [a,b]=p.rows;
+  assert.equal(p.reviews.length,0);
+  assert.deepEqual([a.assigned,a.surplus,a.current_pct,a.possible_pct,a.state,a.deficit,a.proposed,a.available],
+                   [3,1,100,100,'complete',0,0,0]);
+  assert.deepEqual(a.notices,['Сверх плана +1']);
+  assert.equal(b.wagons[0].number,free.number);
+  const refreshed=plan(orders,group.slice(0,2),[],{previous:p});
+  assert.equal(refreshed.rows[0].surplus,0);
+  assert.equal(refreshed.rows[0].notices.length,0);
+});
+test('avoid overflowing a smaller row when a full-sized match exists',()=>{
+  const group=[assignedWagon(1,1),assignedWagon(2,1),assignedWagon(3,1)];
+  const p=plan([twin('a',2),twin('b',3)],group,[]);
+  assert.deepEqual(p.rows.map(r=>r.assigned),[0,3]);
+  const ambiguous=plan([twin('a',1),twin('b',2)],group,[]);
+  assert.equal(ambiguous.reviews.length,1);
+  assert.deepEqual(ambiguous.rows.map(r=>r.assigned),[0,0]);
+  const resolved=plan([twin('a',1),twin('b',2)],group,[],{mappings:{[groupId(group[0])]:'b'}});
+  assert.equal(resolved.rows[1].surplus,1);
+});
+test('over-plan stock does not override an owner shortfall',()=>{
+  const o=composite('a',2,'1 А + 1 Б');
+  const group=[assignedWagon(1,1),assignedWagon(2,1),assignedWagon(3,1)];
+  const r=plan([o],group,['a'],{reviewed:confirmed([o])}).rows[0];
+  assert.equal(r.state,'review');
+  assert.equal(r.proposed,0);
+  group[0].owner='Б';
+  assert.equal(plan([o],group,['a'],{reviewed:confirmed([o])}).rows[0].state,'complete');
+});

@@ -1,4 +1,4 @@
-import {key,ownerKey,directionKey,fractionKey,compatible} from './rules.mjs?v=12';
+import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=13';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);
@@ -24,9 +24,12 @@ function orderFamily(o){
   if(!o.request)return o.id;
   return JSON.stringify([...Object.keys(o).filter(k=>k!=='id'&&k!=='ownerKeys').sort().map(k=>[k,o[k]]),['ownerKeys',[...o.ownerKeys].sort()]]);
 }
+function isAssigned(w){
+  return w.direction&&!['порож','отстой'].includes(key(w.cargo))&&key(w.state)==='исправный'&&!awaitingTransfer(w.owner);
+}
 export function reportGroupMembers(report){
   const members={};
-  for(const w of report.wagons)if(w.direction&&!['порож','отстой'].includes(key(w.cargo))&&key(w.state)==='исправный'){
+  for(const w of report.wagons)if(isAssigned(w)){
     const id=groupId(w);(members[id]??=[]).push(w.number);
   }
   return members;
@@ -43,7 +46,7 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
   const families=new Map(orders.map(o=>[o.id,orderFamily(o)]));
   const initialIssues=new Set(orders.filter(o=>get(issues,o.id).length).map(o=>o.id));
   const byId=new Map(orders.map(o=>[o.id,o]));
-  for(const w of report.wagons)if(Object.hasOwn(members,groupId(w))&&w.direction&&!['порож','отстой'].includes(key(w.cargo))&&key(w.state)==='исправный')push(groups,groupId(w),w);
+  for(const w of report.wagons)if(isAssigned(w))push(groups,groupId(w),w);
   for(const [id,ws] of groups){
     const [dest,frac,kind]=JSON.parse(id);
     const candidates=orders.filter(o=>directionKey(o.destination)===directionKey(dest)&&fractionKey(o.fraction)===frac&&key(o.kind)===kind);
@@ -61,7 +64,14 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
   const capacity=(o,c)=>o.quantity-before(o,c);
   const eligible=(o,c)=>c.comp.get(o.id).length;
   const fits=(o,c)=>{
-    if(!eligible(o,c)||eligible(o,c)>capacity(o,c))return false;
+    const n=eligible(o,c);
+    if(!n)return false;
+    if(n>capacity(o,c)){
+      // Only a whole, compatible PDF group may exceed plan. Never append
+      // it to another group or displace a row that can take it in full.
+      if(before(o,c)!==0||n!==c.ws.length)return false;
+      if(c.plausible.some(x=>x.quantity>=n&&eligible(x,c)===n))return false;
+    }
     if(o.ownerLimits?.mode!=='additional')return true;
     // Unspecified owners can already belong to the initial equipped volume,
     // but never become candidates for new picks. Bound them across groups.
@@ -136,7 +146,9 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
         const vs=variants(other);
         return vs.length===1&&!vs[0].completed&&!vs[0].needsReview&&families.get(vs[0].id)===families.get(v.id)&&vs[0].eligible===other.ws.length;
       });
-      if(v.total>1?competitors.length>v.freeCount:competitors.reduce((n,x)=>n+x.ws.length,0)>capacity(o,c))continue;
+      if(v.eligible>o.quantity){
+        if(c.plausible.length!==1||competitors.length!==1)continue;
+      }else if(v.total>1?competitors.length>v.freeCount:competitors.reduce((n,x)=>n+x.ws.length,0)>capacity(o,c))continue;
       if(assign(c,o))progress=true;
     }
   }

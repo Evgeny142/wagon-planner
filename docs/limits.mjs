@@ -1,4 +1,4 @@
-import {key,ownerKey,fgk,innovativeOwner,onlyUniversal,quotaStation,compatible,ownerCap} from './rules.mjs?v=12';
+import {key,ownerKey,awaitingTransfer,fgk,innovativeOwner,onlyUniversal,quotaStation,compatible,ownerCap} from './rules.mjs?v=13';
 
 const escapeRE=s=>s.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&');
 export function category(owner){
@@ -54,7 +54,7 @@ export function allowance(o,type){
 }
 export function isFree(w,outstay){
   const cargo=key(w.cargo);
-  return key(w.state)==='исправный'&&(cargo==='порож'||outstay&&cargo==='отстой')&&!w.direction&&!!w.path&&!key(w.path).includes('тим');
+  return !awaitingTransfer(w.owner)&&key(w.state)==='исправный'&&(cargo==='порож'||outstay&&cargo==='отстой')&&!w.direction&&!!w.path&&!key(w.path).includes('тим');
 }
 export function canPick(o,w){
   const type=category(w.owner);
@@ -83,6 +83,13 @@ export function ownerProgress(o,assigned,prior,manual){
     numbers[w.number]=k;
   }
   const caps=entries.map(e=>Math.min(e.count,counts.get(e.key)??0));
+  // A single oversized group can cover a quantified order only when the
+  // actual owners cover every requested share. Never propose any extra stock.
+  if(assigned.length>o.quantity){
+    const covered=entries.every((e,i)=>caps[i]===e.count);
+    return {remaining:new Map(entries.map(e=>[e.key,0])),
+      error:covered?'':'Объём превышен, но состав по собственникам не соответствует наряду. Требуется сверка.'};
+  }
   const required=Math.max(0,assigned.length-prepared);
   let used=null;
   if(mode==='total')used=entries.map(e=>counts.get(e.key)??0);

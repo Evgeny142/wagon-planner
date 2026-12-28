@@ -68,7 +68,7 @@ h2{font-size:22px;font-weight:650;letter-spacing:-.4px}
 #subtitle{flex-wrap:wrap;row-gap:2px}
 .stamp,.meta b{color:var(--ink)}
 .stamp{font-weight:600}
-#metrics{margin-left:auto;white-space:nowrap}
+#metrics{margin-left:auto;white-space:nowrap;flex-wrap:wrap;row-gap:2px}
 #metrics b{font-size:15px;font-weight:650}
 .notes-button{display:flex;gap:8px;align-items:center;padding:5px 10px}
 .notes-button span{color:var(--muted);font-size:12px}
@@ -124,6 +124,7 @@ input[type=checkbox]{width:16px;height:16px;vertical-align:middle;margin:0;accen
 .pair{display:flex;align-items:baseline;gap:9px}
 .pair>span:first-child,.pair>strong{flex-shrink:0;max-width:100%}
 .minor,.plan{color:var(--muted)}
+.quantity .surplus{display:block;color:#8b4e00;font-size:11px;font-weight:600;line-height:1.3;white-space:normal}
 .minor{font-size:12px}
 .statusline{gap:4px;min-height:26px}
 .complete{--accent:#23946d;--tone:#126d50;--fill:#e2f5ed}

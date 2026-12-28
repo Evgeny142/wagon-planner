@@ -1,4 +1,4 @@
-import {key,ownerKey,directionKey,fractionKey,quotaStation,innovativeOwner,onlyUniversal,fgk} from './rules.mjs?v=12';
+import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,quotaStation,innovativeOwner,onlyUniversal,fgk} from './rules.mjs?v=13';
 
 // Read the final numbers back from the source report, independently of the
 // optimizer's graph, its candidate arrays and the displayed availability.
@@ -13,13 +13,17 @@ export function verifyPlan({orders,report,rows,selected,assigned,stations,outsta
   if(rows.length!==byId.size||new Set(rows.map(r=>r.id)).size!==rows.length)fail('Неверный список нарядов.');
   for(const r of rows){
     const o=byId.get(r.id),taken=assigned.get(r.id)||[];
-    if(!o||r.assigned!==taken.length||r.assigned+r.proposed>o.quantity)fail('Неверный объём наряда.');
+    if(!o||r.assigned!==taken.length)fail('Неверный объём наряда.');
+    const need=Math.max(0,o.quantity-taken.length),extra=Math.max(0,taken.length-o.quantity);
+    if(r.proposed<0||r.proposed>need)fail('Подбор превышает потребность наряда.');
+    if((r.surplus??0)!==extra||extra&&(r.current_pct!==100||!r.issues.length&&r.possible_pct!==100))
+      fail('Расхождение сверхпланового объёма.');
     if(r.wagons.length!==(selected.has(r.id)?r.proposed:0)||r.issues.length&&r.proposed)fail('Неверный состав подборки.');
-    if(!r.issues.length&&r.deficit!==o.quantity-taken.length-r.proposed)fail('Расхождение дефицита.');
+    if(!r.issues.length&&r.deficit!==need-r.proposed)fail('Расхождение дефицита.');
     for(const w of taken){
       if(claimed.has(w.number)||!source.has(w.number))fail('Повтор или отсутствие назначенного вагона '+w.number);
       const original=source.get(w.number);
-      if(directionKey(original.direction)!==directionKey(o.destination)||key(original.kind)!==key(o.kind)||
+      if(awaitingTransfer(original.owner)||directionKey(original.direction)!==directionKey(o.destination)||key(original.kind)!==key(o.kind)||
         fractionKey(original.cargo)!==fractionKey(o.fraction)||key(original.state)!=='исправный'||
         (o.ownerLimits?.mode!=='additional'&&!o.ownerKeys.has(ownerKey(original.owner))))
         fail('Группа не соответствует наряду. '+w.number);
@@ -33,7 +37,7 @@ export function verifyPlan({orders,report,rows,selected,assigned,stations,outsta
       if(!w||claimed.has(item.number))fail('Вагон отсутствует или учтён дважды. '+item.number);
       claimed.add(item.number);
       const owner=ownerKey(w.owner),cargo=key(w.cargo);
-      if(!o.ownerKeys.has(owner)||key(w.kind)!==key(o.kind)||w.direction||key(w.state)!=='исправный'||
+      if(awaitingTransfer(w.owner)||!o.ownerKeys.has(owner)||key(w.kind)!==key(o.kind)||w.direction||key(w.state)!=='исправный'||
         !w.path||key(w.path).includes('тим')||!(cargo==='порож'||outstay&&cargo==='отстой'))
         fail('Неподходящий вагон '+w.number);
       if(item.path!==w.path||item.station!==w.station||item.owner!==w.owner)fail('Расхождение данных вагона '+w.number);

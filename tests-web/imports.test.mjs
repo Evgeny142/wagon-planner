@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {readOrders,readWagons} from '../docs/importers.mjs';
+import {readOrders,readWagons,outstayAllowed} from '../docs/importers.mjs';
 import {makePlan,groupId} from '../docs/planner.mjs';
 import sax from '../docs/vendor/sax.js';
 
@@ -86,4 +86,13 @@ test('reject mixed days, mixed times and missing first timestamp',async()=>{
 test('never drop a malformed wagon row or ignore a mismatched report total',async()=>{
   for(const n of ['','1234567','1234X678'])await assert.rejects(read(page(clock,['12345678',n])),/Номер вагона/);
   await assert.rejects(read(page(clock,['12345678'],2)),/распознано 1/);
+});
+test('outstay requires explicit unconditional dispatch permission',()=>{
+  const yes='Вагоны прибывшие в отстой берем в погрузку !!!';
+  assert.equal(outstayAllowed([yes]),true);
+  assert.equal(outstayAllowed(['Вагоны из отстоя можно брать под погрузку.']),true);
+  assert.equal(outstayAllowed(['Вагоны в отстое тоже можно брать в погрузку']),true);
+  for(const rules of [[],['Вагоны в отстое'],['Отстой не берём в погрузку'],[yes,'Из отстоя брать запрещено'],
+    ['Вагоны из отстоя берем в погрузку только по согласованию'],['Вагоны из отстоя можно брать под погрузку для А']])
+    assert.equal(outstayAllowed(rules),false);
 });

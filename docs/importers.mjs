@@ -1,7 +1,7 @@
-import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=12';
-import {orderTiming,parseStamp} from './timing.mjs?v=12';
-export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=12';
-export {orderTiming} from './timing.mjs?v=12';
+import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=13';
+import {orderTiming,parseStamp} from './timing.mjs?v=13';
+export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=13';
+export {orderTiming} from './timing.mjs?v=13';
 const MAX=30*1024*1024, TOTAL=100*1024*1024;
 function bytes(data){const b=new Uint8Array(data);if(!b.length||b.length>MAX)throw Error('Файл пуст или больше 30 МБ.');return b;}
 function xml(data,saxLib){
@@ -104,6 +104,16 @@ async function getRows(data,name,saxLib){
   }else throw Error('Поддерживаются ODS и XLSX.');
   return out;
 }
+// Only a general permission in the dispatch can release parked wagons.
+// Do not turn conditional instructions or owner-specific exceptions into blanket permission.
+const mentionsOutstay=/(?:^|[^\p{L}])отсто[йея](?!\p{L})/iu;
+export function outstayAllowed(notes){
+  const rules=notes.map(key).filter(n=>mentionsOutstay.test(n));
+  if(rules.some(n=>/(?:^|\s)не\s|нельзя|запре[тщ]|исключ|кроме|только|согласован/u.test(n)))return false;
+  return rules.some(n=>/^(?:(?:вагоны|пв)\s+)?(?:прибывшие\s+)?(?:(?:в|из)\s+)?отсто[йея]\s+(?:тоже\s+)?(?:берем|(?:можно|разрешено)\s+брать)\s+(?:в|под)\s+погрузку$/u.test(
+    n.replace(/[,–—:]/gu,' ').replace(/[.!]+$/u,'').replace(/\s+/gu,' ').trim()));
+}
+
 export async function readOrders(data,name,saxLib=globalThis.sax){
   const rows=await getRows(data,name,saxLib), orders=[],notes=[],dates=[];
   let columns=null,sheetCurrent=null,section='';
@@ -134,9 +144,9 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
     }else{
       if(get('destination')&&get('owners_raw')&&/^\d+$/u.test(get('quantity')))
         throw Error('Строка '+rowno+' похожа на наряд, но номер заявки не распознан. Проверьте разнарядку.');
-      const c=get('request');if(c){if(/\d{2}\.\d{2}\.\d{4}/u.test(c))dates.push(c);else if(/(?:вагон|долгосто|не более|заказ|иннов|только\s+универсальн)/iu.test(c))notes.push(c);else if(c.length<=100)section=c;}
+      const c=get('request');if(c){if(/\d{2}\.\d{2}\.\d{4}/u.test(c))dates.push(c);else if(mentionsOutstay.test(c)||/(?:вагон|долгосто|не более|заказ|иннов|только\s+универсальн)/iu.test(c))notes.push(c);else if(c.length<=100)section=c;}
       // Quota instructions may also occupy merged cells outside the request column.
-      for(const value of cells)if(/иннов|универсальн/iu.test(value))notes.push(value);
+      for(const value of cells)if(mentionsOutstay.test(value)||/иннов|универсальн/iu.test(value))notes.push(value);
     }
   }
   if(!orders.length)throw Error('Не найдено ни одной строки наряда. Проверьте формат разнарядки.');
@@ -151,7 +161,7 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
   for(const group of unnumberedGroups.values())if(group.length>1){
     group.forEach((order,i)=>{order.position={index:i+1,total:group.length};});
   }
-  return {orders,notes:[...new Set(notes)],dates:[...new Set(dates)],outstay_allowed:notes.some(n=>/отстой/iu.test(n)&&/бер[её]м\s+в\s+погрузку/iu.test(n))&&!notes.some(n=>/отстой/iu.test(n)&&/не\s+(?:бер[её]м|брать|грузим)/iu.test(n))};
+  return {orders,notes:[...new Set(notes)],dates:[...new Set(dates)],outstay_allowed:outstayAllowed(notes)};
 }
 
 export async function readWagons(data,pdf,onProgress=()=>{}){
