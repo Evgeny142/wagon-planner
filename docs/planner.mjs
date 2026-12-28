@@ -1,23 +1,12 @@
-import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=14';
-import {orderTiming,reportDay,dateStatus,pickPriority} from './timing.mjs?v=14';
-import {matchGroups} from './groups.mjs?v=14';
-import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=14';
-import {older,optimal} from './allocation.mjs?v=14';
-import {verifyPlan} from './verify.mjs?v=14';
-export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=14';
+import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=15';
+import {orderTiming,reportDay,dateStatus,pickPriority} from './timing.mjs?v=15';
+import {matchGroups} from './groups.mjs?v=15';
+import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=15';
+import {older,optimal} from './allocation.mjs?v=15';
+import {verifyPlan} from './verify.mjs?v=15';
+export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=15';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
-// Check the complete report, including already assigned and unavailable wagons.
-// An absent label is a warning only: it is not evidence that the owner is invalid.
-function unmatchedLabels(labels,reportOwners){
-  const missing=new Map();
-  for(const name of labels){
-    const k=ownerKey(name);
-    if(k&&!reportOwners.has(k)&&!missing.has(k))missing.set(k,name);
-  }
-  return [...missing.values()];
-}
-
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={},confirmedCounts={}){
   const day=reportDay(dispatch,report);
   const orders=[],issues=new Map(),notices=new Map(),fold=new Set(holds),selectedSet=new Set(selected),removed=new Set(completed);
@@ -41,7 +30,6 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
   }
   const {assigned,reviews,resolved,matches,members,pendingGroups}=matchGroups(orders,report,mappings,issues,notices,removed,previous);
   const active=orders.filter(o=>!removed.has(o.id));
-  const reportOwners=new Set(report.wagons.map(w=>ownerKey(w.owner)).filter(Boolean));
   const stations=stationLimits(dispatch,orders,report),progress={};
   const remaining=new Map(active.map(o=>[o.id,Math.max(0,o.quantity-get(assigned,o.id).length)]));
   for(const o of active){
@@ -107,8 +95,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     const possible=actual+proposed.length;
     const innovation=info.innov?{...info.innov,onlyUniversal:onlyUniversal(o.note)}:null;
     const ownerCaps=o.ownerLimits?.entries?.map(e=>({label:e.label,limit:ownerCap(o,e.key),picked:proposed.filter(w=>ownerKey(w.owner)===e.key).length}))??null;
-    const unmatchedOwners=unmatchedLabels(reviewed[id]??o.owners,reportOwners);
-    return {id,dateStatus:o.dateStatus,unmatchedOwners,assigned:actual,surplus,available:pool.length,proposed:proposed.length,innovation,universal:info.universal??null,extraReview:o.extraReview,ownerCaps,current_pct:Math.min(100,Math.round(1000*actual/o.quantity)/10),
+    return {id,dateStatus:o.dateStatus,assigned:actual,surplus,available:pool.length,proposed:proposed.length,innovation,universal:info.universal??null,extraReview:o.extraReview,ownerCaps,current_pct:Math.min(100,Math.round(1000*actual/o.quantity)/10),
       possible_pct:problem.length?null:Math.min(100,Math.round(1000*possible/o.quantity)/10),deficit:problem.length?null:Math.max(0,o.quantity-possible),
       state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
       issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],

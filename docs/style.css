@@ -294,13 +294,6 @@ dialog h2{font-size:18px}
   #selectionActions button{padding:6px 7px}
 }
 
-.owner-help{padding:9px 20px 2px;color:var(--muted);font-size:13px}
-.unmatched-owner{border-bottom:1px solid var(--light)}
-.unmatched-owner summary{padding:10px 20px;gap:10px;color:#764708}
-.unmatched-owner summary:hover{background:#fffaef}
-.unmatched-owner summary span{font-size:12px;font-weight:400;color:var(--muted);white-space:nowrap}
-.unmatched-owner summary strong{overflow-wrap:anywhere}
-.unmatched-owner .list-row{background:#f8fafc;padding-block:8px;font-size:13px}
 
 .timing{display:flex;flex-wrap:wrap;gap:4px;font-size:12px;line-height:1.35;font-weight:600}
 .pair:has(.timing){flex-wrap:wrap;row-gap:2px}

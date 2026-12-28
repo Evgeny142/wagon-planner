@@ -331,40 +331,40 @@ test('fully collected composite has zero available and makes no extra picks',()=
   assert.equal(r.matching.length,0);
 });
 
-test('unknown owners produce a per-name warning without blocking a known owner',()=>{
+test('absent names create no notices and similar names cannot substitute for them',()=>{
   const os=[order('a',1,['Оператор А','Оператор Б','оператор Б.','Оператор В'])];
   const r=plan(os,[wagon(1,'Оператор А',10),wagon(2,'Оператор ББ',100)],['a']).rows[0];
-  assert.deepEqual(r.unmatchedOwners,['Оператор Б','Оператор В']);
+  assert.deepEqual(r.notices,[]);
   assert.deepEqual(r.issues,[]);
   assert.equal(r.state,'possible');
   assert.deepEqual(r.wagons.map(w=>w.number),['00000001']);
 });
-test('all PDF rows count as evidence that an owner label is known',()=>{
+test('matching owners cannot override availability restrictions',()=>{
   const os=[order('a',2,['А','Б','В','Г'])];
   const ws=[wagon(1,'А',10,'Пункт Б','Щ5/20'),wagon(2,'Б',15,'','ПОРОЖ','Брак'),
     wagon(3,'В',50,'','ОТСТОЙ'),wagon(4,'Г',20,'','ПОРОЖ','Исправный','ТИМ')];
   const r=plan(os,ws,['a']).rows[0];
-  assert.deepEqual(r.unmatchedOwners,[]);assert.equal(r.available,0);
+  assert.equal(r.available,0);
 });
-test('owner check uses the same canonical aliases as selection and quota logic',()=>{
+test('canonical aliases respect selection and quota logic',()=>{
   const os=[order('a',3,['ТЛ РУС','ФГК аг','Владелец Ё'])];
   const r=plan(os,[wagon(1,'ТранЛогРУС',10),wagon(2,'ФГК аг иннов',20),wagon(3,'владелец е.',30)],['a']).rows[0];
-  assert.deepEqual(r.unmatchedOwners,[]);assert.equal(r.proposed,2);
+  assert.equal(r.proposed,2);
 });
-test('PDF refresh updates warnings and removed rows are excluded',()=>{
+test('PDF refresh updates available stock and excludes removed rows',()=>{
   const os=[order('a',2,['А']),order('b',2,['Б'])];
   const old=plan(os,[wagon(1,'Б',5)],[],{completed:['b']});
-  assert.deepEqual(old.rows.map(r=>r.unmatchedOwners),[['А']]);
+  assert.deepEqual(old.rows.map(r=>[r.id,r.available,r.notices]),[['a',0,[]]]);
   const next=plan(os,[wagon(2,'А',3)],[],{previous:old,completed:['b']});
-  assert.deepEqual(next.rows.map(r=>r.unmatchedOwners),[[]]);
-  assert.deepEqual(plan(os,[],[]).rows.map(r=>r.unmatchedOwners),[['А'],['Б']]);
+  assert.deepEqual(next.rows.map(r=>[r.id,r.available,r.notices]),[['a',1,[]]]);
+  assert.deepEqual(plan(os,[],[]).rows.map(r=>r.notices),[[],[]]);
 });
-test('owner warning follows the reviewed list without removing independent checks',()=>{
+test('complex owner lists still require independent confirmation',()=>{
   const os=[{...order('a',1,['А','Б']),complex:true}],ws=[wagon(1,'А',15)];
   const first=plan(os,ws,['a']).rows[0];
-  assert.deepEqual(first.unmatchedOwners,['Б']);assert.equal(first.state,'review');
+  assert.equal(first.state,'review');
   const reviewed=plan(os,ws,['a'],{reviewed:{a:['А']}}).rows[0];
-  assert.deepEqual(reviewed.unmatchedOwners,[]);assert.equal(reviewed.proposed,1);
+  assert.equal(reviewed.proposed,1);
 });
 
 const timed=(id,n,note,owner='А')=>({...order(id,n,[owner]),note});
@@ -499,7 +499,6 @@ test('confirmed dispatch aliases keep distinct owners separate',()=>{
     'СОБ','СОБ КЛ','СОБ КЛ (СНК)','СНК Холдинг','Модум-Транс'];
   assert.equal(new Set(names.map(ownerKey)).size,names.length);
   const r=plan([order('a',2,['СНК-Холдинг','МОДУМ'])],[wagon(1,'СНК Холдинг',90),wagon(2,'Модум-Транс',110)],['a']).rows[0];
-  assert.deepEqual(r.unmatchedOwners,[]);
   assert.deepEqual(r.wagons.map(w=>w.owner),['Модум-Транс','СНК Холдинг']);
 });
 test('a double-use wagon must actually change owner in the PDF, even if already empty',()=>{

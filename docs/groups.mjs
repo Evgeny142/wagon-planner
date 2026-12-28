@@ -1,4 +1,4 @@
-import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=14';
+import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=15';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);
