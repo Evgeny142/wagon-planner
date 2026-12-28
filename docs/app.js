@@ -1,10 +1,10 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders,readWagons,ownerKey,outstayAllowed} from './importers.mjs?v=15';
-import {reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './groups.mjs?v=15';
-import {reportTime,freshness} from './timing.mjs?v=15';
-import {calculator} from './background.mjs?v=15';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=15';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=15',import.meta.url),{type:'module'}));
+import {readOrders,readWagons,ownerKey,outstayAllowed} from './importers.mjs?v=16';
+import {reportGroupMembers,priorGroups,formatGroupDirection,matchedDestination} from './groups.mjs?v=16';
+import {reportTime,freshness} from './timing.mjs?v=16';
+import {calculator} from './background.mjs?v=16';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=16';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=16',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -79,7 +79,10 @@ async function importFile(kind, file) {
       if(report){
         const members=reportGroupMembers(data);
         const oldMembers=previous?.members||reportGroupMembers(report);
-        for(const id of Object.keys(mappings))if(!sameGroup(oldMembers,members,id))delete mappings[id];
+        const carried={};
+        for(const [id,old] of priorGroups(oldMembers,members))
+          if(Object.hasOwn(mappings,old))carried[id]=mappings[old];
+        mappings=carried;
       }
       report=data;
       if(readyDispatch&&dispatch===readyDispatch&&!selected.size)planStarted=true;
@@ -384,6 +387,8 @@ function detail(o,r,checked){
   const u=r.universal;
   const universalText=u?'Универсальные ФГК · лимит '+(u.limit??'по наряду')+' · назначено '+u.occupied+' · доступно по лимиту для наряда '+u.remaining:'';
   const capText=r.ownerCaps?.length&&r.state!=='complete'?(checked?'Подбор':'Прогноз')+' / лимит   '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
+  if(result.resolved.some(g=>g.estimated&&g.chosen===o.id))
+    meta.push('Группа распределена расчётно. Изменить можно в разделе «Сверка» → «Сопоставленные группы».');
   const checks='<p class="conditions">'+meta.map(esc).join(' · ')+'</p>'+
     [capText,quotaText,universalText].filter(Boolean).map(x=>'<p class="limit">'+esc(x)+'</p>').join('')+
     (notices.length?'<div class="warnings">'+notices.map(i=>'<span>'+esc(i)+'</span>').join('')+
@@ -421,6 +426,7 @@ function renderReviews() {
         requestLabel(o),
         !o.request||otherOrders.some(p=>p.order!==o.order)?orderLabel(o):'',
         x.completed?x.quantity+' ваг. · убран':(current?'собрано ':'будет ')+(x.before+x.eligible)+'/'+x.quantity,
+        x.redistribute?'перераспределить группы':'',
         x.total>1&&!current?'нарядов '+x.count+'/'+x.total:'',
         showOwners?ownerNames.join(', '):'',
         !x.completed&&x.eligible<g.count?'подходят '+x.eligible+'/'+g.count:'',
@@ -429,8 +435,9 @@ function renderReviews() {
       ].filter(Boolean).join(' · ');
       return '<option value="'+esc(x.id)+'" '+(current?'selected':'')+' title="'+esc(label)+'">'+esc(label)+'</option>';
     }).join('');
-    return '<div class="match-row"><div class="match-group-info"><strong>'+esc(groupName)+' · '+esc(g.fraction)+' · '+g.count+' ваг.</strong><span class="sub">'+esc(g.owners.join(', '))+'</span></div>'+
-      '<div class="match-choice"><select class="match-select" data-group="'+esc(g.id)+'" aria-label="Выбрать наряд для '+esc(groupName)+'"><option value="" '+(!g.chosen?'selected':'')+'>'+(choices?'Выберите наряд':'Нет подходящего наряда')+'</option>'+choices+
+    const method=g.manual?'Вручную':g.estimated?'Расчётное сопоставление':g.chosen?'Автоматически':'';
+    return '<div class="match-row"><div class="match-group-info"><strong>'+esc(groupName)+' · '+esc(g.fraction)+' · '+g.count+' ваг.</strong><span class="sub">'+esc([g.owners.join(', '),method].filter(Boolean).join(' · '))+'</span></div>'+
+      '<div class="match-choice"><select class="match-select" data-group="'+esc(g.id)+'" aria-label="Выбрать наряд для '+esc(groupName)+'"><option value="" '+(!g.chosen?'selected':'')+'>'+(g.chosen?'Сопоставить заново автоматически':choices?'Выберите наряд':'Нет подходящего наряда')+'</option>'+choices+
       '<option value="__ignore__" '+(g.chosen==='__ignore__'?'selected':'')+'>Не относится к разнарядке</option></select>'+
       (g.reason?'<span class="match-warning">'+esc(g.reason)+'</span>':'')+'</div></div>';
   };
@@ -512,7 +519,7 @@ $('reviewArea').addEventListener('change',e=>{
   const id=select.dataset.group,order=select.value;
   const g=[...result.reviews,...result.resolved].find(x=>x.id===id);
   if(!g)return;
-  if(!order){delete mappings[id];delete result.matches[id];}
+  if(!order)delete mappings[id];
   else if(order==='__ignore__')mappings[id]=order;
   else{
     const choice=g.options.find(x=>x.id===order);
@@ -520,6 +527,11 @@ $('reviewArea').addEventListener('change',e=>{
     if(!choice.completed&&choice.eligible<g.count&&!window.confirm('Подходят только '+choice.eligible+' из '+g.count+' вагонов группы. Остальные не будут зачтены. Сопоставить?')){renderReviews();return;}
     mappings[id]=order;
   }
+  // Release only competing automatic choices for this correction. Other
+  // destinations and explicit assignments retain their previous decisions.
+  const ids=new Set(g.options.flatMap(x=>x.ids));
+  for(const other of result.resolved)
+    if(other.id===id||!other.manual&&ids.has(other.chosen))delete result.matches[other.id];
   recalc();
 });
 $('orderRows').addEventListener('click',e=>{

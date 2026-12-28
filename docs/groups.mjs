@@ -1,4 +1,6 @@
-import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=15';
+import {pairGroups} from './allocation.mjs?v=16';
+import {category,localCaps} from './limits.mjs?v=16';
+import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=16';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);
@@ -41,9 +43,69 @@ export function sameGroup(previous,current,id){
   const nums=new Set(now);
   return old.filter(n=>nums.has(n)).length*2>old.length;
 }
+// The index in brackets is entered by hand and can change on update.
+// Do not carry a decision across a change of destination, fraction or kind.
+export function priorGroups(previous={},current={}){
+  const source=new Map(),origins=new Map();
+  for(const [id,numbers] of Object.entries(previous))for(const n of numbers)source.set(n,id);
+  const route=id=>{
+    const [dest,fraction,kind]=JSON.parse(id);
+    return JSON.stringify([directionKey(dest),fraction,kind]);
+  };
+  for(const [id,numbers] of Object.entries(current)){
+    const overlap=new Map();
+    for(const n of numbers){
+      const old=source.get(n);
+      if(old)overlap.set(old,(overlap.get(old)||0)+1);
+    }
+    const matches=[...overlap].filter(([old,n])=>n*2>previous[old].length&&route(old)===route(id));
+    if(matches.length===1)origins.set(id,matches[0][0]);
+  }
+  return origins;
+}
+
+// Compare only groups competing for the same rows. An unresolved conflict
+// in another component cannot stop deterministic matches elsewhere.
+function distribute(groups,assign,orders){
+  const byOrder=new Map();
+  for(const c of groups)for(const o of c.targets)push(byOrder,o,c);
+  const seen=new Set();
+  for(const first of groups){
+    if(seen.has(first))continue;
+    const batch=new Set([first]),rows=new Set();
+    for(const c of batch){
+      seen.add(c);
+      for(const o of c.targets)if(!rows.has(o)){
+        rows.add(o);
+        for(const other of byOrder.get(o))batch.add(other);
+      }
+    }
+    if(batch.size>rows.size)continue;
+    const priority=orders.filter(o=>rows.has(o)).sort((a,b)=>(a.timing.queue||Infinity)-(b.timing.queue||Infinity)||
+      a.strictDistance-b.strictDistance);
+    for(const {c,o} of pairGroups([...batch],priority))assign(c,o);
+  }
+}
+function allowedComposition(o,ws){
+  const limits=localCaps(o),counts=new Map();
+  for(const w of ws){
+    const type=category(w.owner);
+    if(type&&--limits[type]<0)return false;
+    const k=ownerKey(w.owner);
+    counts.set(k,(counts.get(k)||0)+1);
+  }
+  if(o.ownerLimits?.mode==='total')
+    return o.ownerLimits.entries.every(e=>(counts.get(e.key)||0)<=e.count);
+  if(o.ownerLimits?.mode==='additional'){
+    const allowed=o.ownerLimits.entries.reduce((n,e)=>n+Math.min(e.count,counts.get(e.key)||0),0);
+    return allowed>0&&ws.length-allowed<=o.ownerLimits.prepared;
+  }
+  return true;
+}
 export function matchGroups(orders,report,mappings,issues,notices,removed,previous){
   const assigned=new Map(),groups=new Map(),contexts=[],matches={},members=reportGroupMembers(report);
   const families=new Map(orders.map(o=>[o.id,orderFamily(o)]));
+  const origins=priorGroups(previous?.members,members);
   const initialIssues=new Set(orders.filter(o=>get(issues,o.id).length).map(o=>o.id));
   const byId=new Map(orders.map(o=>[o.id,o]));
   for(const w of report.wagons)if(isAssigned(w))push(groups,groupId(w),w);
@@ -105,7 +167,7 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
   }
   for(const c of contexts){
     const old=previous?.members?.[c.id];
-    const changed=old?.length&&!sameGroup(previous.members,members,c.id);
+    const changed=old?.length&&!origins.has(c.id);
     // Persist the review until the operator explicitly decides on the new group.
     if(changed||previous?.pendingGroups?.includes(c.id)&&!Object.hasOwn(mappings,c.id)){
       c.reason='Состав группы существенно изменился. Подтвердите её принадлежность заново.';
@@ -117,13 +179,28 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
     if(chosen==='__ignore__'){c.chosen=chosen;c.manual=true;matches[c.id]=chosen;continue;}
     if(!assign(c,byId.get(chosen),true))c.reason='Прежнее сопоставление не подходит по собственникам или оставшемуся объёму. Выберите заново.';
   }
+  // Snapshot manual reservations only. Operators may correct an inferred
+  // match even if another automatic group currently fills the target row.
+  for(const c of contexts)c.editable=variants(c);
   // Preserve a previously established automatic assignment if most of the
   // same wagons remain in the group. Reused numbering alone is not evidence.
   for(const c of contexts){
-    if(c.chosen||c.reason||!sameGroup(previous?.members,members,c.id))continue;
-    const o=byId.get(previous?.matches?.[c.id]);
+    if(c.chosen||c.reason||!origins.has(c.id))continue;
+    const o=byId.get(previous?.matches?.[origins.get(c.id)]);
     if(o&&c.plausible.includes(o)&&eligible(o,c)===c.ws.length&&(!get(issues,o.id).length||removed.has(o.id)))assign(c,o);
   }
+  const pending=[];
+  for(const c of contexts){
+    if(c.chosen||c.reason)continue;
+    if(c.plausible.some(o=>removed.has(o.id)&&fits(o,c)||o.complex&&initialIssues.has(o.id)))continue;
+    c.targets=new Set(c.plausible.filter(o=>!removed.has(o.id)&&!initialIssues.has(o.id)&&
+      !before(o,c)&&eligible(o,c)===c.ws.length&&c.ws.length<=o.quantity&&
+      fits(o,c)&&allowedComposition(o,c.ws)));
+    if(c.targets.size)pending.push(c);
+  }
+  distribute(pending,assign,orders);
+  // Keep the existing rules for several groups sharing one row, a single
+  // over-plan group, and cases with conflicting or incomplete evidence.
   let progress=true;
   while(progress){
     progress=false;
@@ -162,8 +239,16 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
   const reviews=[],resolved=[];
   for(const c of contexts){
     const options=variants(c);
+    // Keep an explicit route back to a row occupied by an automatic match.
+    if(c.chosen)for(const option of c.editable){
+      if(option.completed||option.needsReview||option.eligible!==c.ws.length||
+         options.some(x=>x.ids.some(id=>option.ids.includes(id))))continue;
+      options.push({...option,redistribute:true});
+    }
+    const estimated=!!c.chosen&&!c.manual&&c.plausible.filter(o=>!removed.has(o.id)&&
+      eligible(o,c)===c.ws.length&&c.ws.length<=o.quantity).length>1;
     const record={id:c.id,direction:c.ws[0].direction,fraction:c.ws[0].cargo,count:c.ws.length,
-      owners:[...new Set(c.ws.map(w=>w.owner))].sort(),options,chosen:c.chosen,manual:c.manual,reason:c.reason,
+      owners:[...new Set(c.ws.map(w=>w.owner))].sort(),options,chosen:c.chosen,manual:c.manual,estimated,reason:c.reason,
       choice:c.chosen&&c.chosen!=='__ignore__'?byId.get(c.chosen)?.id:''};
     (c.chosen?resolved:reviews).push(record);
   }

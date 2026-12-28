@@ -1,10 +1,10 @@
-import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=15';
-import {orderTiming,reportDay,dateStatus,pickPriority} from './timing.mjs?v=15';
-import {matchGroups} from './groups.mjs?v=15';
-import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=15';
-import {older,optimal} from './allocation.mjs?v=15';
-import {verifyPlan} from './verify.mjs?v=15';
-export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=15';
+import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=16';
+import {orderTiming,reportDay,dateStatus,pickPriority,strictDistance} from './timing.mjs?v=16';
+import {matchGroups} from './groups.mjs?v=16';
+import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=16';
+import {older,optimal} from './allocation.mjs?v=16';
+import {verifyPlan} from './verify.mjs?v=16';
+export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=16';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={},confirmedCounts={}){
@@ -15,6 +15,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     o.timing=raw.timing??orderTiming(raw);
     o.dateStatus=dateStatus(o.timing,day);
     o.priority=pickPriority(o);
+    o.strictDistance=strictDistance(o.timing,day);
     if(o.ownerLimits?.mode==='unresolved'){
       push(issues,o.id,'Не удалось однозначно прочитать количества по собственникам. Проверьте исходную разнарядку.');o.pickCaps=new Map();
     }else if(o.ownerLimits){
@@ -24,7 +25,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
       }
     }
     if(!o.ownerKeys.size)push(issues,o.id,'Не заданы допустимые собственники.');
-    if(o.complex&&!Object.hasOwn(reviewed,o.id))push(issues,o.id,'Сверьте составное поле собственников и индивидуальные ограничения.');
+    if(o.complex&&!o.reviewedOwners&&!o.ownerLimits?.entries)push(issues,o.id,'Сверьте составное поле собственников и индивидуальные ограничения.');
     if(fold.has(o.id))push(issues,o.id,'Ранее собранная группа исчезла из отчёта. Проверьте, актуален ли наряд.');
     orders.push(o);
   }
@@ -44,6 +45,10 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     }
     if(!o.ownerLimits?.entries)continue;
     const ws=get(assigned,o.id);
+    // Parsed quantities allow directed stock to be reconciled automatically.
+    // Still ask for confirmation before picking free stock for a complex row.
+    if(o.complex&&!o.reviewedOwners&&ws.length<o.quantity)
+      push(issues,o.id,'Сверьте составное поле собственников и индивидуальные ограничения.');
     const status=ownerProgress(o,ws,previous?.progress?.[o.id],confirmedCounts[o.id]);
     o.pickCaps=status.remaining;
     if(o.invalidOwnerReview)for(const k of o.pickCaps.keys())o.pickCaps.set(k,0);

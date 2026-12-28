@@ -25,9 +25,11 @@ test('current and remaining quantity',()=>{
   const r=plan([order('a',3,['А'])],[wagon(1,'А',10,'Пункт А(1)','Щ5/20'),wagon(2,'А',100)],['a']).rows[0];
   assert.deepEqual([r.assigned,r.proposed,r.deficit],[1,1,1]);
 });
-test('ambiguous group requires confirmation',()=>{
+test('ambiguous group receives a provisional assignment and can be overridden',()=>{
   const os=[order('a',2,['А']),order('b',2,['А'])],ws=[wagon(1,'А',10,'Пункт А(1)','Щ5/20'),wagon(2,'А',100)];
-  assert.ok(plan(os,ws,['a','b']).rows.every(x=>x.state==='review'));
+  const auto=plan(os,ws,['a','b']);
+  assert.deepEqual(auto.rows.map(x=>x.assigned),[1,0]);
+  assert.equal(auto.resolved[0].estimated,true);
   const r=plan(os,ws,['a','b'],{mappings:{[groupId(ws[0])]:'a'}}).rows;
   assert.equal(r.reduce((s,x)=>s+x.assigned,0),1);assert.equal(r.reduce((s,x)=>s+x.proposed,0),1);
 });
@@ -75,14 +77,15 @@ test('identical orders get separate loaded groups automatically',()=>{
   assert.deepEqual(r.rows.map(x=>x.assigned),[2,2,0]);
   assert.equal(new Set(Object.values(r.matches)).size,2);
 });
-test('repeated rows collapse into one choice; different requests still need confirmation',()=>{
+test('different requests remain distinct, estimated assignments respect manual reservations',()=>{
   const os=[twin('a'),twin('b'),twin('c',2,'87654321')],ws=[assignedWagon(1,1),assignedWagon(2,1),assignedWagon(3,2),assignedWagon(4,2)];
   const r=plan(os,ws,[]);
-  assert.equal(r.reviews.length,2);
-  assert.deepEqual(r.reviews[0].options.map(x=>x.count).sort(),[1,2]);
+  assert.equal(r.reviews.length,0);
+  assert.deepEqual(r.rows.map(x=>x.assigned),[2,2,0]);
+  assert.ok(r.resolved.every(g=>g.estimated&&g.options.length===2));
   const first=plan(os,ws,[],{mappings:{[groupId(ws[0])]:'a'}});
-  assert.deepEqual(first.rows.map(x=>x.assigned),[2,0,0]);
-  assert.ok(first.reviews[0].options.every(x=>!x.ids.includes('a')));
+  assert.deepEqual(first.rows.map(x=>x.assigned),[2,2,0]);
+  assert.ok(first.resolved.find(g=>!g.manual).options.every(x=>!x.ids.includes('a')));
   const second=plan(os,ws,[],{mappings:{[groupId(ws[0])]:'c'}});
   assert.deepEqual(second.rows.map(x=>x.assigned),[2,0,2]);
   assert.equal(second.reviews.length,0);
@@ -90,8 +93,9 @@ test('repeated rows collapse into one choice; different requests still need conf
 test('same request but different order terms are not collapsed',()=>{
   const os=[twin('a',2,'12345678',{note:'Согласовать'}),twin('b',2,'12345678',{note:'Обычный'})],ws=[assignedWagon(1,1),assignedWagon(2,1)];
   const r=plan(os,ws,[]);
-  assert.equal(r.reviews.length,1);
-  assert.equal(r.reviews[0].options.length,2);
+  assert.equal(r.reviews.length,0);
+  assert.equal(r.resolved[0].options.length,2);
+  assert.ok(r.resolved[0].estimated);
 });
 test('completed identical rows remain separate from active choices',()=>{
   const os=[twin('a'),twin('b'),twin('c')],ws=[assignedWagon(1,1),assignedWagon(2,1)];
@@ -417,10 +421,10 @@ test('only missing numbers count and archiving immediately releases the reservat
   const updated=plan([a,b],[...ws,wagon(4,'А',80,'Пункт Б','Щ5/20')],['a','b']).rows;
   assert.equal(updated[0].state,'complete');assert.equal(updated[1].available,2);
 });
-test('uncertain directed groups still need review, confirmed groups free up queue capacity',()=>{
+test('automatic directed groups credit the first queue, leaving free stock for the second',()=>{
   const os=[timed('a',1,'I очередь'),timed('b',1,'II очередь'),timed('c',1,'III очередь')];
   const ws=[wagon(1,'А',60,'Пункт А(1)','Щ5/20'),wagon(2,'А',90)];
-  assert.equal(plan(os,ws,['b']).rows[1].proposed,0);
+  assert.equal(plan(os,ws,['b']).rows[1].proposed,1);
   const r=plan(os,ws,['a','b','c'],{mappings:{[groupId(ws[0])]:'a'}}).rows;
   assert.deepEqual(r.map(x=>x.state),['complete','possible','short']);
 });
@@ -569,4 +573,78 @@ test('a forecast respects quotas and does not suggest wagons before review',()=>
   assert.equal(r.matching.length,r.available);
   assert.equal(r.proposed,2);
   assert.deepEqual(r.wagons,[]);
+});
+
+function pdfGroups(...sizes){
+  let n=0;
+  return sizes.flatMap((size,i)=>Array.from({length:size},()=>assignedWagon(++n,i)));
+}
+test('four tens and nine are reconciled together even if the partial group appears first',()=>{
+  const os=[twin('x',13),...['a','b','c','d'].map(id=>twin(id,10))];
+  const ws=pdfGroups(9,10,10,10,10);
+  const p=plan(os,ws,[]);
+  assert.equal(p.reviews.length,0);
+  assert.deepEqual(p.rows.map(r=>r.assigned),[9,10,10,10,10]);
+  assert.deepEqual(p.rows.map(r=>r.deficit),[4,0,0,0,0]);
+  assert.equal(p.rows[0].current_pct,69.2);
+  assert.deepEqual(plan(os,ws.reverse(),['a','x']).matches,p.matches);
+  assert.equal(new Set(Object.values(p.matches)).size,5);
+});
+test('a flexible group leaves the only compatible row for its neighbour',()=>{
+  const os=[order('either',2,['А','Б']),order('only',2,['А'])];
+  const ws=pdfGroups(2,2);
+  for(const w of ws.slice(2))w.owner='Б';
+  const p=plan(os,ws,[]);
+  assert.equal(p.matches[groupId(ws[0])],'only');
+  assert.equal(p.matches[groupId(ws[2])],'either');
+  assert.deepEqual(p.rows.map(r=>r.assigned),[2,2]);
+});
+test('matching uses exact size before queue, then strict window and dispatch position',()=>{
+  const ws=pdfGroups(2);
+  const os=[timed('third',2,'III очередь'),timed('next',2,'II очередь строго 31.12'),
+    timed('first',3,'I очередь'),timed('near',2,'II очередь строго 30.12')];
+  const choose=orders=>makePlan({orders,dates:['26.12.2026']},{wagons:ws,stamp:'26.12.2026'}).matches[groupId(ws[0])];
+  assert.equal(choose(os),'near');
+  assert.equal(choose([os[0],os[2]]),'third');
+  assert.equal(choose([timed('z',2,''),timed('a',2,'')]),'z');
+  assert.equal(choose([timed('z',2,'II очередь строго 26.12'),timed('a',2,'I очередь')]),'a');
+});
+test('two full rows remain editable and a correction displaces the automatic assignment',()=>{
+  const os=[twin('a',2),twin('b',3)],ws=pdfGroups(2,2);
+  const p=plan(os,ws,[]),id=groupId(ws[0]);
+  assert.ok(p.resolved.find(g=>g.id===id).options.some(x=>x.id==='b'&&x.redistribute));
+  const q=plan(os,ws,[],{previous:p,mappings:{[id]:'b'}});
+  assert.equal(q.matches[id],'b');
+  assert.equal(q.matches[groupId(ws[2])],'a');
+  assert.equal(q.resolved.find(g=>g.id===id).manual,true);
+  assert.equal(q.reviews.length,0);
+});
+test('numbers follow a renamed group with the same route even if index labels swap',()=>{
+  const os=[twin('a',2),twin('b',2)],ws=pdfGroups(2,2);
+  const old=plan(os,ws,[]);
+  const swapped=ws.map((w,i)=>({...w,direction:i<2?ws[2].direction:ws[0].direction}));
+  const next=plan(os,swapped,[],{previous:old});
+  for(let i=0;i<ws.length;i++)assert.equal(next.matches[groupId(swapped[i])],old.matches[groupId(ws[i])]);
+  assert.equal(next.reviews.length,0);
+});
+test('full additional quotas reconcile without prompting, deficient mix still needs review',()=>{
+  const o=composite('a',5,'2 оборудовано + 3: 2 А + 1 Б');
+  const ws=pdfGroups(5);
+  ws[0].owner='Б';
+  const p=plan([o],ws,['a']);
+  assert.equal(p.reviews.length,0);
+  assert.equal(p.rows[0].state,'complete');
+  assert.equal(p.rows[0].assigned,5);
+  ws[0].owner='А';
+  const mismatch=plan([o],ws,['a']);
+  assert.equal(mismatch.rows[0].state,'review');
+  assert.equal(mismatch.rows[0].proposed,0);
+});
+test('local FGK restrictions send an innovative group to its permitted row',()=>{
+  const os=[timed('u',1,'только универсальные','ФГК аг'),timed('f',1,'','ФГК аг')];
+  const ws=pdfGroups(1,1);
+  ws[0].owner='ФГК аг иннов';ws[1].owner='ФГК аг';
+  const p=plan(os,ws,[],{notes:['Пункт А не более 1 инновационных']});
+  assert.equal(p.matches[groupId(ws[0])],'f');
+  assert.equal(p.matches[groupId(ws[1])],'u');
 });

@@ -29,7 +29,10 @@ for(const ext of ['ods','xlsx']){
     const loaded={...free[0],number:'10101020',direction:'Пункт А(7)',cargo:'Щ5-20'};
     const report={wagons:[loaded,...free]};
     const pending=makePlan(dispatch,report,[a.id,b.id]);
-    assert.deepEqual(pending.reviews[0].options.map(x=>x.id).sort(),[a.id,b.id].sort());
+    assert.equal(pending.reviews.length,0);
+    assert.equal(pending.resolved[0].estimated,true);
+    assert.equal(pending.resolved[0].chosen,a.id);
+    assert.deepEqual(pending.resolved[0].options.map(x=>x.id).sort(),[a.id,b.id].sort());
     const plan=makePlan(dispatch,report,[a.id,b.id],{[groupId(loaded)]:b.id});
     assert.deepEqual(plan.rows.map(r=>r.assigned),[0,1,0]);
     assert.deepEqual(plan.rows.map(r=>r.proposed),[2,1,0]);

@@ -1,5 +1,5 @@
-import {key,ownerKey,ownerCap} from './rules.mjs?v=15';
-import {category,allowance,capped} from './limits.mjs?v=15';
+import {key,ownerKey,ownerCap} from './rules.mjs?v=16';
+import {category,allowance,capped} from './limits.mjs?v=16';
 export const older=(a,b)=>b.hours-a.hours||a.number.localeCompare(b.number);
 function graph(n){return Array.from({length:n},()=>[]);}
 function edge(g,u,v,cap,cost=0){const e={to:v,rev:g[v].length,cap,cost,original:cap};g[u].push(e);g[v].push({to:u,rev:g[u].length-1,cap:0,cost:-cost,original:0});return e;}
@@ -128,6 +128,27 @@ function augment(g,s,t,started){
       const [u,j]=prev[v],e=g[u][j];e.cap--;g[v][e.rev].cap++;v=u;
     }
   }
+}
+// Match whole PDF groups to distinct rows. Residual edges let a flexible
+// group move to another row when a more restricted group needs its place.
+// One exact fit outweighs all priority differences in the component.
+export function pairGroups(groups,orders){
+  const g=graph(2+groups.length+orders.length),links=[];
+  const weight=groups.length*orders.length+1;
+  groups.forEach((c,i)=>{
+    const from=2+i;
+    edge(g,0,from,1);
+    orders.forEach((o,j)=>{
+      if(!c.targets.has(o))return;
+      const cost=(o.quantity===c.ws.length?0:weight)+j;
+      links.push({c,o,e:edge(g,from,2+groups.length+j,1,cost)});
+    });
+  });
+  orders.forEach((o,j)=>edge(g,2+groups.length+j,1,1));
+  augment(g,0,1,Date.now());
+  const pairs=links.filter(x=>!x.e.cap);
+  // An incomplete assignment could silently consume a competing group's row.
+  return pairs.length===groups.length?pairs:[];
 }
 function allocate(orders,pools,need,required){
   const ws=pools.flatMap(p=>p.ws).sort(older);

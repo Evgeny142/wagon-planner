@@ -1,4 +1,4 @@
-import {key} from './rules.mjs?v=15';
+import {key} from './rules.mjs?v=16';
 // Queue and strict window are independent, even when both occur in one note.
 export function orderTiming(o){
   const note=key(o.note).replace(/№/gu,'#').normalize('NFKC').toLowerCase();
@@ -40,15 +40,24 @@ export function reportDay(dispatch,report){
   const anchor=ref?calendarDay(+ref[1],+ref[2],+ref[3]):null;
   return anchor==null?null:calendarDay(+d,month,nearYear(+d,month,anchor));
 }
-export function dateStatus(timing,day){
-  if(!timing.strictLabel)return '';
-  if(day==null||!timing.window)return 'unknown';
+function strictRange(timing,day){
+  if(day==null||!timing.window)return null;
   const [d1,m1,y1,d2,m2,y2]=timing.window;
   const crossesYear=m1>m2?1:0;
   const endYear=y2??(y1?y1+crossesYear:nearYear(d2,m2,day));
   const start=calendarDay(d1??d2,m1??m2,y1??endYear-crossesYear);
   const end=calendarDay(d2,m2,endYear);
-  if(start==null||end==null||start>end)return 'unknown';
+  return start==null||end==null||start>end?null:{start,end};
+}
+export function strictDistance(timing,day){
+  const range=strictRange(timing,day);
+  return range?Math.max(range.start-day,day-range.end,0):Infinity;
+}
+export function dateStatus(timing,day){
+  if(!timing.strictLabel)return '';
+  const range=strictRange(timing,day);
+  if(!range)return 'unknown';
+  const {start,end}=range;
   return day<start?'early':day>end?'late':day===end?'last':'active';
 }
 
