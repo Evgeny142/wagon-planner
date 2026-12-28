@@ -378,3 +378,28 @@ dialog h2{font-size:18px}
   #selectionPane{max-height:clamp(150px,26vh,200px)}
   #paneTotal b{font-size:12px}
 }
+
+/* Folder controls move to the existing document toolbar after import. */
+#folderBar,#chooseFolder,#folderNotice,.folder-body label{display:flex;align-items:center;gap:8px}
+#chooseFolder{color:var(--teal);background:#eff9f7;border-color:#b9ded8}
+#chooseFolder:hover{background:#e2f5f1}
+#empty #folderBar{margin-top:19px}
+#empty #chooseFolder{flex:1;justify-content:center;min-height:39px}
+#folderIntro,.folder-body p,#lastScan{color:var(--muted);font-size:13px;line-height:1.55}
+#folderIntro{margin-top:8px}
+#empty .imports{margin-top:17px}
+#folderNotice{flex-wrap:wrap;margin:8px var(--gutter) 0;padding:7px 12px;color:#725020;background:#fff7df;border:1px solid #efdfb8;border-radius:6px;font-size:13px}
+#folderMessage{flex:1 1 220px;overflow-wrap:anywhere}
+#folderDialog{width:min(420px,92vw)}
+.folder-body{display:grid;gap:12px;padding:17px 20px;overflow-wrap:anywhere}
+.folder-body label{font-weight:600;cursor:pointer}
+.folder-body input{margin:0;accent-color:var(--teal);width:16px;height:16px}
+#lastScan{margin-top:-9px}
+#folderLog:empty{display:none}
+#folderLog{max-height:105px;overflow-y:auto;white-space:pre-line}
+#fileBar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+#fileBar:has(#scanFolder:not([hidden])) .report .action{background:white;color:var(--blue);border-color:#c9d6e0}
+#fileBar:has(#scanFolder:not([hidden])) .report .action:before{display:none}
+@media(max-width:1260px){.topbar:has(#fileBar #folderBar){gap:10px;flex-wrap:wrap}.topbar:has(#fileBar #folderBar) .local{display:none}}
+@media(max-width:860px){#fileBar:not(:empty){order:4;flex-basis:100%;justify-content:flex-start}.topbar{flex-wrap:wrap}#forget{margin-left:auto}}
+@media(max-width:490px){#folderBar{gap:5px}#folderBar button{padding:7px 8px;font-size:12px}.start{min-width:0}#folderMessage{flex-basis:100%}}

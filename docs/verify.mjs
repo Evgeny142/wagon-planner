@@ -1,4 +1,4 @@
-import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,quotaStation,innovativeOwner,onlyUniversal,fgk} from './rules.mjs?v=16';
+import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,quotaStation,innovativeOwner,onlyUniversal,fgk} from './rules.mjs?v=17';
 
 // Read the final numbers back from the source report, independently of the
 // optimizer's graph, its candidate arrays and the displayed availability.

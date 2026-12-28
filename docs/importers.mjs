@@ -1,7 +1,7 @@
-import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=16';
-import {orderTiming,parseStamp} from './timing.mjs?v=16';
-export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=16';
-export {orderTiming} from './timing.mjs?v=16';
+import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=17';
+import {orderTiming,parseStamp} from './timing.mjs?v=17';
+export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=17';
+export {orderTiming} from './timing.mjs?v=17';
 const MAX=30*1024*1024, TOTAL=100*1024*1024;
 function bytes(data){const b=new Uint8Array(data);if(!b.length||b.length>MAX)throw Error('Файл пуст или больше 30 МБ.');return b;}
 function xml(data,saxLib){

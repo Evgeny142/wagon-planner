@@ -1,10 +1,11 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders,readWagons,ownerKey,outstayAllowed} from './importers.mjs?v=16';
-import {reportGroupMembers,priorGroups,formatGroupDirection,matchedDestination} from './groups.mjs?v=16';
-import {reportTime,freshness} from './timing.mjs?v=16';
-import {calculator} from './background.mjs?v=16';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=16';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=16',import.meta.url),{type:'module'}));
+import {readOrders,readWagons,ownerKey,outstayAllowed} from './importers.mjs?v=17';
+import {reportGroupMembers,priorGroups,formatGroupDirection,matchedDestination} from './groups.mjs?v=17';
+import {reportTime,freshness} from './timing.mjs?v=17';
+import {folderFiles,folderCatalog,folderSetting,newerOrder,newerReport} from './folder.mjs?v=17';
+import {calculator} from './background.mjs?v=17';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=17';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=17',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -42,25 +43,31 @@ function notify(message, error=false) {
   $('alert').textContent=message;
   $('alert').className=error?'error':'';
 }
-async function importFile(kind, file) {
+async function readDocument(kind,file,progress){
+  if(file.size>30*1024*1024)throw Error('Размер файла превышает 30 МБ.');
+  const buffer=await file.arrayBuffer();
+  if(kind==='orders')return {data:await readOrders(buffer,file.name),fingerprint:await fileFingerprint(buffer)};
+  return {data:await readWagons(buffer,pdf,progress)};
+}
+async function importFile(kind,file,parsed=null) {
   if(!file||loading)return;
   loading=true;
+  if(!parsed)pauseForManual();
   $('ordersInput').disabled=$('reportInput').disabled=true;
   // Loading a PDF after a dispatch is ready is the user's normal signal to
   // start. A preloaded PDF must never trigger the first calculation of a new dispatch.
   const readyDispatch=kind==='wagons'&&dispatch&&!planStarted&&!selected.size?dispatch:null;
   const input=kind==='orders'?$('ordersInput'):$('reportInput');
+  const rollback=parsed&&kind==='wagons'&&dispatch?
+    {report,result,mappings,previousFile:files.wagons,oldReport,restored,confirmedCounts,
+      planStarted,restoring,refreshFrom,holds:new Set(holds)}:null;
   input.disabled=true;
-  notify('Обрабатываю документ…');
+  if(!parsed)notify('Обрабатываю документ…');
   try {
-    const limit=30*1024*1024;
-    if(file.size>limit)throw Error('Размер файла превышает 30 МБ.');
-    const buffer=await file.arrayBuffer();
-    const data=kind==='orders'?await readOrders(buffer,file.name):
-      await readWagons(buffer,pdf,(n,total)=>notify('Читаю PDF: страница '+n+' из '+total+'…'));
+    const {data,fingerprint}=parsed||await readDocument(kind,file,(n,total)=>notify('Читаю PDF: страница '+n+' из '+total+'…'));
     const previous=kind==='wagons'?result:null;
     if (kind==='orders') {
-      const fingerprint=await fileFingerprint(buffer);
+      files.orderModified=file.lastModified??file.modified;
       completed=loadCompleted(data,fingerprint);
       dispatchFingerprint=fingerprint;
       dispatch=data;
@@ -72,6 +79,7 @@ async function importFile(kind, file) {
     } else {
       const before=reportTime(dispatch,report),after=reportTime(dispatch,data);
       const older=before!=null&&after!=null&&after<before;
+      if(older&&parsed)return false;
       if(older&&!window.confirm('Новый PDF старше текущего.\nСейчас — '+report.stamp+'\nВыбран — '+data.stamp+'\nЗагрузить более ранний отчёт?')){
         notify('Сохранён текущий отчёт.');return;
       }
@@ -91,12 +99,13 @@ async function importFile(kind, file) {
     $(kind==='orders'?'ordersFile':'reportFile').textContent=file.name;
     syncFiles();notify('');
     if(previous)refreshFrom=previous;
-    await recalc();
+    await recalc(rollback);
+    return true;
   } catch(e) {
     notify(e.message+' Последние успешно загруженные данные сохраняются.',true);
-  } finally {loading=false;$('ordersInput').disabled=$('reportInput').disabled=false;input.value='';}
+  } finally {loading=false;$('ordersInput').disabled=$('reportInput').disabled=false;input.value='';folderControls();}
 }
-async function recalc() {
+async function recalc(rollback=null) {
   const previous=refreshFrom;
   const seq=++revision;
   if (!dispatch) return;
@@ -119,7 +128,7 @@ async function recalc() {
         if (completed.has(r.id)&&r.state!=='complete') holds.add(r.id);
       }
       if ([...holds].some(id=>!payload.holds.includes(id))) {
-        await recalc();
+        await recalc(rollback);
         return;
       }
     }
@@ -127,6 +136,13 @@ async function recalc() {
     render();
   } catch(e) {
     if(seq===revision){
+      if(rollback){
+        ({report,result,mappings,oldReport,restored,confirmedCounts,planStarted,restoring,refreshFrom,holds}=rollback);
+        files.wagons=rollback.previousFile;
+        $('reportFile').textContent=files.wagons;
+        syncFiles();render();
+        throw e;
+      }
       restoring=restoring||historyOf(result);
       planStarted=false;result=null;selected.clear();openDetails.clear();notify(e.message,true);render();
     }
@@ -152,7 +168,8 @@ function syncFiles(){
     $(what+'Action').textContent=dispatch?(isReport?(name?'Обновить отчёт':'Загрузить отчёт'):'Разнарядка'):(name?'Заменить':'Выбрать файл');
     $(what+'Input').setAttribute('aria-label',(name?'Заменить файл — ':'Загрузить файл — ')+label+(name?' · '+name:''));
   }
-  if(dispatch&&!$('fileBar').contains($('imports')))$('fileBar').append($('imports'));
+  if(dispatch&&!$('fileBar').contains($('imports')))$('fileBar').append($('imports'),$('folderBar'));
+  folderControls();
   if(!dispatch&&report)$('firstHint').textContent='Отчёт загружен. Выберите разнарядку и уберите выполненные заявки перед расчётом.';
 }
 // Bring the top of a newly expanded breakdown into view even on the last row.
@@ -579,10 +596,202 @@ async function resume(){
   $('ordersFile').textContent=files.orders;$('reportFile').textContent=files.wagons;
   syncFiles();await recalc();
 }
-$('forget').addEventListener('click',()=>{
-  if(!window.confirm('Очистить загруженные данные, отметки и подборку этой вкладки? Исходные файлы сохранятся.'))return;
+$('forget').addEventListener('click',async()=>{
+  if(!window.confirm('Очистить загруженные данные, отметки и подборку этой вкладки и отключить папку? Исходные файлы сохранятся.'))return;
   dispatch=null;revision++;forgetWork();
+  await disconnectFolder();
   try{sessionStorage.removeItem(completionKey);}catch{}
   location.reload();
 });
-resume().catch(()=>{forgetWork();notify('Не удалось восстановить работу. Загрузите файлы заново.',true);});
+
+// The folder is read-only. Only a user gesture can open the picker or renew
+// permission. No timer should ever prompt or interrupt an operator's edits.
+const nativeFolders=typeof window.showDirectoryPicker==='function';
+let directory=null,auto=true,access=false,scanning=false,generation=0;
+let catalog=folderCatalog(readDocument),pending=null,declined='',lastCheck=0;
+let memoryOnly=false,initializing=true;
+function folderControls(){
+  const connected=!!directory;
+  $('folderLabel').textContent=connected?(!access?'Доступ к папке':auto?'Авто · 30 с':'Папка · пауза'):
+    nativeFolders?(dispatch?'Папка':'Подключить папку'):'Выбрать папку';
+  $('chooseFolder').title=connected?'Рабочая папка «'+directory.name+'» · настройки':'Выбрать папку с разнарядкой и PDF';
+  $('scanFolder').hidden=!connected;
+  $('scanFolder').textContent=scanning?'Проверяю…':access?'Обновить':'Разрешить';
+  $('scanFolder').disabled=scanning||loading;
+  $('acceptDispatch').disabled=$('keepDispatch').disabled=scanning||loading;
+  $('folderName').textContent=directory?.name||'';
+  $('lastScan').textContent=(lastCheck?'Последняя проверка в '+new Date(lastCheck).toLocaleTimeString('ru-RU'):'Папка ещё не проверена')+
+    (memoryOnly?' · доступ только до закрытия страницы':'');
+  $('autoScan').checked=auto;
+  if(dispatch&&connected)$('reportAction').textContent='PDF вручную';
+  else if(dispatch)$('reportAction').textContent=report?'Обновить отчёт':'Загрузить отчёт';
+}
+function folderNotice(text='',offer=null){
+  pending=offer;
+  $('onceFolder').hidden=true;
+  $('folderNotice').hidden=!text;
+  $('folderMessage').textContent=text;
+  $('acceptDispatch').hidden=$('keepDispatch').hidden=!offer;
+}
+function resetFolder(handle){
+  generation++;
+  directory=handle;access=!!handle;lastCheck=0;declined='';scanning=false;memoryOnly=false;
+  catalog=folderCatalog(readDocument);
+  $('folderLog').textContent='';
+  folderNotice();folderControls();
+}
+async function rememberFolder(){
+  try{await folderSetting(directory?{directory,auto}:null);memoryOnly=false;}
+  catch{memoryOnly=true;}
+  folderControls();
+}
+async function disconnectFolder(){
+  resetFolder(null);
+  await rememberFolder();
+}
+function pauseForManual(){
+  generation++;scanning=false;folderNotice();
+  if(directory&&auto){
+    auto=false;
+    rememberFolder();
+    folderNotice('Автообновление приостановлено после ручного выбора файла. Включить его можно в настройках папки.');
+  }
+  folderControls();
+}
+function newDispatch(item){
+  return newerOrder(item,dispatch,dispatchFingerprint,files.orderModified);
+}
+function blocked(){
+  return loading||$('workspace').getAttribute('aria-busy')==='true'||
+    document.activeElement?.matches('.ownerInput,.extra input,.match-select')||!!document.querySelector('dialog[open]');
+}
+async function applyDocuments(pair,decision=''){
+  const orders=pair.orders,idleReport=pair.wagons;
+  const orderId=orders?.fingerprint||orders?.id;
+  if(dispatch&&newDispatch(orders)&&orderId!==declined&&decision!=='accept'){
+    const date=orders.data.dates?.[0]||'';
+    folderNotice('Новая разнарядка «'+orders.name+'» '+date+'. При переходе текущий выбор и сопоставления сбросятся.',pair);
+    return;
+  }
+  const changed=newDispatch(orders)&&(!dispatch||decision==='accept');
+  if(changed&&!await importFile('orders',orders,orders))return;
+  if(dispatch&&newerReport(idleReport,dispatch,report)){
+    if(!await importFile('wagons',idleReport,idleReport))return;
+  }else if(changed&&report&&!freshness(dispatch,report)){
+    planStarted=true;await recalc();
+  }
+  const errors=pair.errors;
+  $('folderLog').textContent=errors.slice(0,5).map(x=>x.name+' — '+x.message).join('\n');
+  const recent=errors.find(x=>!pair[x.kind]||x.modified>=pair[x.kind].modified);
+  if(recent)folderNotice('Не удалось прочитать «'+recent.name+'». '+recent.message+' Используются последние доступные данные.');
+  else if(!dispatch)folderNotice('В папке пока нет разнарядки. Сохраните в неё файл ODS, XLSX или XLSM.');
+  else if(!report)folderNotice('Разнарядка загружена. В папке пока нет подходящего PDF.');
+  else if(!orders&&!idleReport)folderNotice('В папке нет документов для обновления. Текущие данные сохранены.');
+  else if(!directory)folderNotice('Папка проверена разово. Для следующего обновления выберите её снова.');
+  else folderNotice();
+}
+async function checkFolder(manual=false,once=null){
+  if(scanning||(!directory&&!once)||loading||(!manual&&(!auto||!access||document.hidden||blocked())))return;
+  const ticket=generation,active=()=>ticket===generation;
+  scanning=true;folderControls();
+  try{
+    if(!once){
+      const mode={mode:'read'};
+      const allowed=manual?await directory.requestPermission(mode):await directory.queryPermission(mode);
+      if(!active())return;
+      access=allowed==='granted';
+      if(!access){folderNotice('Для проверки папки нажмите «Разрешить».');return;}
+    }
+    const items=once||await folderFiles(directory);
+    if(!active())return;
+    if(!dispatch)folderNotice('Ищу разнарядку и отчёт в папке…');
+    const pair=await catalog(items,dispatch,active);
+    if(!active()||!pair)return;
+    if(blocked()){
+      if(manual)folderNotice('Завершите текущую правку и нажмите «Обновить».');
+      return;
+    }
+    lastCheck=Date.now();
+    await applyDocuments(pair);
+  }catch(e){
+    if(!active())return;
+    if(e.name==='NotAllowedError'||e.name==='SecurityError')access=false;
+    folderNotice(access?'Папка недоступна. Проверьте её расположение или выберите другую папку.':'Нет доступа к папке. Разрешите чтение или выберите папку заново.');
+  }finally{if(active()){scanning=false;folderControls();}}
+}
+function oneOff(){
+  if('webkitdirectory' in $('folderInput'))$('folderInput').click();
+  else folderNotice('Этот браузер не поддерживает выбор папки. Используйте ручную загрузку файлов.');
+}
+async function chooseFolder(){
+  if(!nativeFolders)return oneOff();
+  try{
+    const handle=await window.showDirectoryPicker({id:'wagon-planner',mode:'read'});
+    auto=true;resetFolder(handle);
+    await rememberFolder();
+    await checkFolder();
+  }catch(e){
+    if(e.name!=='AbortError'){
+      folderNotice('Браузер запретил подключение папки. Можно загрузить документы вручную.');
+      $('onceFolder').hidden=!('webkitdirectory' in $('folderInput'));
+    }
+  }
+}
+$('onceFolder').onclick=oneOff;
+$('folderInput').addEventListener('change',async e=>{
+  const items=Array.from(e.target.files).filter(f=>!f.webkitRelativePath||f.webkitRelativePath.split('/').length===2);
+  e.target.value='';
+  if(directory)await disconnectFolder();
+  else resetFolder(null);
+  await checkFolder(true,items);
+});
+$('chooseFolder').onclick=()=>directory?$('folderDialog').showModal():chooseFolder();
+$('closeFolder').onclick=()=>$('folderDialog').close();
+$('replaceFolder').onclick=()=>{$('folderDialog').close();chooseFolder();};
+$('disconnectFolder').onclick=()=>{$('folderDialog').close();disconnectFolder();};
+$('scanFolder').onclick=()=>checkFolder(true);
+$('autoScan').onchange=()=>{
+  auto=$('autoScan').checked;
+  if(!auto){generation++;scanning=false;}
+  folderControls();rememberFolder();
+};
+$('folderDialog').addEventListener('close',()=>{if(auto&&access&&Date.now()-lastCheck>=30000)checkFolder();});
+$('acceptDispatch').onclick=async()=>{
+  if(!pending||loading||scanning)return;
+  const pair=pending;folderNotice();
+  await applyDocuments(pair,'accept');
+};
+$('keepDispatch').onclick=async()=>{
+  if(!pending||loading||scanning)return;
+  const pair=pending;declined=pair.orders.fingerprint||pair.orders.id;
+  folderNotice();
+  await applyDocuments(pair);
+};
+async function restoreFolder(){
+  if(!nativeFolders){
+    $('firstHint').textContent='Выберите папку с выгрузками или загрузите файлы вручную.';
+    $('folderIntro').textContent='В этом браузере папку можно проверить разово. Для автообновления нужен доступ к папке в Chrome или Edge.';
+    if(!('webkitdirectory' in $('folderInput'))){
+      $('firstHint').textContent='Выберите разнарядку и отчёт вручную.';
+      $('folderIntro').hidden=$('chooseFolder').hidden=true;
+    }
+    folderControls();return;
+  }
+  const ticket=generation;
+  try{
+    const saved=await folderSetting();
+    if(!saved?.directory||ticket!==generation)return;
+    const grant=await saved.directory.queryPermission({mode:'read'});
+    if(ticket!==generation)return;
+    auto=saved.auto!==false;resetFolder(saved.directory);
+    access=grant==='granted';folderControls();
+    if(!access)folderNotice('Подтвердите чтение папки «'+directory.name+'» кнопкой «Разрешить».');
+    else if(auto)await checkFolder();
+  }catch{folderControls();}
+}
+resume().catch(()=>{forgetWork();notify('Не удалось восстановить работу. Загрузите файлы заново.',true);})
+  .then(restoreFolder).finally(()=>{initializing=false;});
+setInterval(()=>{if(!initializing)checkFolder();},30000);
+document.addEventListener('visibilitychange',()=>{
+  if(!initializing&&!document.hidden&&Date.now()-lastCheck>=30000)checkFolder();
+});
