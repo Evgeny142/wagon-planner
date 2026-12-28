@@ -546,3 +546,28 @@ test('over-plan stock does not override an owner shortfall',()=>{
   group[0].owner='Б';
   assert.equal(plan([o],group,['a'],{reviewed:confirmed([o])}).rows[0].state,'complete');
 });
+
+test('unselected forecasts show available paths without changing any joint picks',()=>{
+  const os=[order('a',1,['А']),order('b',2,['А']),order('c',1,['А'])];
+  const ws=[wagon(1,'А',30),wagon(2,'А',120),wagon(3,'А',60)];
+  ws[2].path='12';
+  const [a,b,c]=plan(os,ws,['a']).rows;
+  assert.deepEqual(a.forecast,[]);
+  assert.deepEqual(a.wagons.map(w=>w.number),[ws[1].number]);
+  assert.deepEqual(b.wagons,[]);
+  assert.deepEqual(b.forecast,[ws[2].number,ws[0].number]);
+  assert.deepEqual(b.matching.map(w=>w.path),['12','1']);
+  assert.deepEqual(c.forecast,[ws[2].number]);
+  assert.equal(c.available,2);
+  assert.deepEqual(plan(os,ws,[]).rows[2].forecast,[ws[1].number]);
+});
+test('a forecast respects quotas and does not suggest wagons before review',()=>{
+  const o=composite('a',3,'1 А + 2 Б');
+  const ws=[wagon(1,'А',100),wagon(2,'А',80),wagon(3,'Б',30)];
+  assert.deepEqual(plan([o],ws,[]).rows[0].forecast,[]);
+  const r=plan([o],ws,[],{reviewed:confirmed([o])}).rows[0];
+  assert.deepEqual(r.forecast,[ws[0].number,ws[2].number]);
+  assert.equal(r.matching.length,r.available);
+  assert.equal(r.proposed,2);
+  assert.deepEqual(r.wagons,[]);
+});

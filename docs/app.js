@@ -1,10 +1,10 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders,readWagons,ownerKey,outstayAllowed} from './importers.mjs?v=13';
-import {reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './groups.mjs?v=13';
-import {reportTime,freshness} from './timing.mjs?v=13';
-import {calculator} from './background.mjs?v=13';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=13';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=13',import.meta.url),{type:'module'}));
+import {readOrders,readWagons,ownerKey,outstayAllowed} from './importers.mjs?v=14';
+import {reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './groups.mjs?v=14';
+import {reportTime,freshness} from './timing.mjs?v=14';
+import {calculator} from './background.mjs?v=14';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=14';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=14',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -67,7 +67,7 @@ async function importFile(kind, file) {
       confirmedCounts={};restoring=null;refreshFrom=null;restored=false;
       planStarted=false;
       result=null;
-      page='orders';ownerDrafts.clear();$('tableWrap').scrollTop=0;selected.clear(); mappings={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
+      page='orders';paneOpen=false;ownerDrafts.clear();$('tableWrap').scrollTop=0;selected.clear(); mappings={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
       saveCompleted();
     } else {
       const before=reportTime(dispatch,report),after=reportTime(dispatch,data);
@@ -129,7 +129,7 @@ async function recalc() {
     }
   } finally {if(seq===revision)$('workspace').setAttribute('aria-busy','false');}
 }
-let page='orders',orderFilter='all';
+let page='orders',orderFilter='all',paneOpen=false;
 const ownerDrafts=new Map();
 const tabs=['orders','review','completed'];
 function switchPage(next){
@@ -164,7 +164,7 @@ function reveal(id){
 function toggle(id,checked){
   if(completed.has(id))return;
   if(checked)selected.add(id);
-  else {selected.delete(id);openDetails.delete(id);}
+  else selected.delete(id);
   renderSelection();
   recalc();
 }
@@ -181,12 +181,58 @@ function renderSelection(){
   $('removeCompleted').disabled=!marked;
   $('removeCompleted').title='Убрать только отмеченные наряды, видимые в таблице';
   $('clear').title='Снять выбор со всех нарядов, включая скрытые фильтром';
-  $('selectionText').title=planStarted?'В совместной подборке каждый вагон учитывается один раз':'Отмечены наряды для исключения из расчёта';
+  syncPane();
   $('startCalculation').hidden=planStarted||!report;
   $('startCalculation').disabled=!!selected.size||!count;
   $('selectAll').disabled=!count;
   $('selectAll').checked=count>0&&marked===count;
   $('selectAll').indeterminate=marked>0&&marked<count;
+}
+// The panel follows the entire selection, even across filters and tabs.
+function syncPane(){
+  if(!selected.size)paneOpen=false;
+  $('selectionPane').hidden=!paneOpen;
+  $('selectionText').setAttribute('aria-expanded',String(paneOpen));
+  $('selectionText').title=paneOpen?'Скрыть панель выбранных нарядов':'Показать выбранные наряды рядом с таблицей';
+}
+function renderPane(byId){
+  if(!paneOpen)return;
+  const list=$('paneRows'),offset=list.scrollTop;
+  const orders=activeOrders().filter(o=>selected.has(o.id));
+  $('paneCount').textContent=orders.length;
+  let picked=0;
+  list.innerHTML=orders.map(o=>{
+    const r=byId.get(o.id),dest=matchedDestination(o,result?.resolved);
+    const title=dest+' · '+o.fraction;
+    const desc=orderRef(o);
+    picked+=r?.wagons.length??0;
+    const stats=r?'<span class="pane-stats"><span>Собрано <b>'+r.assigned+'/'+o.quantity+'</b></span>'+
+      '<span>Подобрано <b>'+(r.state==='review'?'—':r.wagons.length)+'</b></span>'+
+      '<span>Дефицит <b class="'+(r.deficit>0?'deficit':'')+'">'+(r.deficit??'—')+'</b></span></span>':'';
+    return '<button type="button" class="pane-order '+(r?.state||'')+'" data-id="'+esc(o.id)+'" title="Открыть наряд · '+esc(title+' · '+desc)+'">'+
+      '<span class="pane-top"><strong>'+esc(title)+'</strong>'+(r?statusBadge(r):'<b>'+o.quantity+' ваг.</b>')+'</span>'+
+      '<span class="pane-ref">'+esc(desc)+'</span>'+stats+'</button>';
+  }).join('');
+  list.scrollTop=offset;
+  $('paneTotal').innerHTML=result?'Подобрано <b>'+picked+' ваг.</b>':'Для исключения из расчёта';
+}
+function setPane(open){
+  paneOpen=open;
+  syncPane();
+  if(paneOpen)renderPane(new Map((result?.rows||[]).map(r=>[r.id,r])));
+  saveSession();
+}
+function showOrder(id){
+  if(completed.has(id))return;
+  if(!rowFor(id))orderFilter='all';
+  openDetails.add(id);
+  switchPage('orders');
+  render();
+  const row=rowFor(id);
+  if(!row)return;
+  const wrap=$('tableWrap');
+  wrap.scrollTop+=row.getBoundingClientRect().top-wrap.getBoundingClientRect().top-$('orders').tHead.offsetHeight;
+  row.querySelector('.fold')?.focus({preventScroll:true});
 }
 function archiveSelected() {
   if(loading||$('workspace').getAttribute('aria-busy')==='true')return;
@@ -225,15 +271,9 @@ function ownerWarning(names){
   return 'В PDF нет совпадений для '+names.map(n=>'«'+n+'»').join(', ')+'. Проверьте написание. Возможно, в отчёте нет вагонов '+(names.length===1?'этого собственника.':'этих собственников.');
 }
 function ownerCell(o,r){
-  const labels=reviewed[o.id]??o.owners;
-  if(!r?.unmatchedOwners.length){
-    const text=o.complex?labels.join(' + '):o.owners_raw;
-    return '<span class="clip" title="'+esc(o.owners_raw)+'">'+esc(text)+'</span>';
-  }
-  const missing=new Set(r.unmatchedOwners.map(ownerKey));
-  const names=labels.map(name=>missing.has(ownerKey(name))?'<span class="owner-missing">'+esc(name)+'</span>':esc(name)).join(' + ');
-  const hint=esc(ownerWarning(r.unmatchedOwners));
-  return '<span class="owner-warning" title="'+hint+' · '+esc(o.owners_raw)+'"><span class="owner-mark" role="img" aria-label="'+hint+'">!</span><span class="clip">'+names+'</span></span>';
+  const text=o.complex?(reviewed[o.id]??o.owners).join(' + '):o.owners_raw;
+  const hint=r?.unmatchedOwners.length?' · '+ownerWarning(r.unmatchedOwners):'';
+  return '<span class="clip" title="'+esc(o.owners_raw+hint)+'">'+esc(text)+'</span>';
 }
 function renderOwnerWarnings(rows){
   const byKey=new Map(),orders=new Map(dispatch.orders.map(o=>[o.id,o]));
@@ -298,7 +338,8 @@ function render(){
     const id=esc(o.id),dest=r?matchedDestination(o,result.resolved):o.destination;
     const sub=[o.railway,o.load_date].filter(Boolean).join(' · '),badges=timingBadges(o,r);
     const label=esc(dest+' · '+orderRef(o));
-    const expanded=r&&checked&&openDetails.has(o.id);
+    const expanded=openDetails.has(o.id);
+    const fold='<button type="button" class="fold" aria-label="'+(expanded?'Свернуть':'Развернуть')+' наряд · '+label+'" aria-expanded="'+expanded+'" data-id="'+id+'" title="'+(expanded?'Свернуть':'Посмотреть наряд')+'"></button>';
     const status=r?statusBadge(r):'';
     const surplus=r?.surplus?'<span class="surplus">Сверх плана +'+r.surplus+'</span>':'';
     const warning=r&&r.state!=='review'&&r.notices.length>Number(!!r.surplus)?'<span class="flag" title="'+esc([...r.issues,...r.notices].join(' · '))+'" aria-label="Есть замечания">!</span>':'';
@@ -307,15 +348,15 @@ function render(){
       '<td><div class="pair"><span>'+esc(o.request||'Без номера')+'</span><span class="minor" title="'+esc(orderLabel(o))+'">'+esc(orderLabel(o))+'</span></div></td>'+
       '<td><div class="pair"><strong title="'+esc(dest)+'">'+esc(dest)+'</strong>'+(badges||'<span class="minor" title="'+esc(sub)+'">'+esc(sub)+'</span>')+'</div></td>'+
       '<td>'+esc(o.fraction)+'</td><td>'+ownerCell(o,r)+'</td>'+
-      '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+surplus+'</td>'+
+      '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+surplus+(r?'':fold)+'</td>'+
       (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'?'—':r.available)+'</td>'+
       '<td class="numeric proposal"><span class="mobile-label">Подобрано </span>'+pickCount(r,checked)+'</td>'+
       '<td class="numeric shortage"><span class="mobile-label">Дефицит </span>'+(r.deficit??'—')+'</td>'+
       '<td><div class="statusline">'+status+warning+
-      (checked?'<button type="button" class="fold" aria-label="'+(expanded?'Свернуть':'Развернуть')+' подбор · '+label+'" aria-expanded="'+!!expanded+'" data-id="'+id+'"></button>':'')+'</div></td>':'')+'</tr>'+
-      (expanded?'<tr class="inline"><td colspan="10">'+detail(o,r)+'</td></tr>':'');
+      fold+'</div></td>':'')+'</tr>'+
+      (expanded?'<tr class="inline"><td colspan="'+(r?10:6)+'">'+detail(o,r,checked)+'</td></tr>':'');
   }).join('')||'<tr><td class="blank" colspan="'+(calculated?10:6)+'">'+empty+'</td></tr>';
-  renderSelection();renderCompleted();renderReviews();switchPage(page);
+  renderSelection();renderPane(byId);renderCompleted();renderReviews();switchPage(page);
   scroll.scrollTop=offset;scroll.scrollLeft=left;
   saveSession();
   const messages=[restored?'Работа восстановлена в этой вкладке. Проверьте время отчёта.':'',
@@ -339,8 +380,11 @@ function extraForm(id,review){
   return '<form class="review-row extra" data-id="'+esc(id)+'"><span>Уже добавлено сверх '+review.prepared+' · всего '+review.required+'</span>'+fields+
     '<button type="submit" class="secondary">Подтвердить количества</button></form>';
 }
-function detail(o,r){
-  const picked=new Set(r.wagons.map(w=>w.number)),groups=new Map();
+function detail(o,r,checked){
+  const meta=[orderLabel(o),o.railway,o.load_date,o.owners_raw,o.note].filter(Boolean);
+  if(!r)return '<section class="detail">'+[...meta,o.kind,o.consignee].filter(Boolean).map(esc).join(' · ')+'</section>';
+  const picked=new Set(checked?r.wagons.map(w=>w.number):r.forecast),groups=new Map();
+  const mark=checked?'<span class="picked">✓ В подборке</span>':'<span class="estimate">В прогнозе</span>';
   for(const w of r.matching){
     const k=w.station+' · '+w.path;
     if(!groups.has(k))groups.set(k,[]);
@@ -351,9 +395,9 @@ function detail(o,r){
     const count=ws.filter(w=>picked.has(w.number)).length;
     const owners=[...new Set(ws.map(w=>w.owner))].join(', ');
     return '<details class="group" data-path="'+esc(pathKey)+'" '+(opened?'open':'')+'><summary><strong>'+esc(k)+'</strong><span class="pathowners">'+esc(owners)+'</span>'+
-      '<span>до '+ws[0].hours+' ч</span><span class="pickcount"><b>'+count+'</b> из '+ws.length+' в подборке</span></summary>'+
-      '<table class="wagons"><thead><tr><th>Вагон</th><th>Собственник</th><th>Простой, ч</th><th>Состояние</th><th>Подбор</th></tr></thead><tbody>'+
-      ws.map(w=>'<tr><td>'+esc(w.number)+'</td><td>'+esc(w.owner)+'</td><td>'+w.hours+'</td><td>'+esc(w.cargo)+'</td><td>'+(picked.has(w.number)?'<span class="picked">✓ В подборке</span>':'—')+'</td></tr>').join('')+
+      '<span>до '+ws[0].hours+' ч</span><span class="pickcount"><b>'+count+'</b> из '+ws.length+(checked?' в подборке':' в прогнозе')+'</span></summary>'+
+      '<table class="wagons"><thead><tr><th>Вагон</th><th>Собственник</th><th>Простой, ч</th><th>Состояние</th><th>'+(checked?'Подбор':'Прогноз')+'</th></tr></thead><tbody>'+
+      ws.map(w=>'<tr><td>'+esc(w.number)+'</td><td>'+esc(w.owner)+'</td><td>'+w.hours+'</td><td>'+esc(w.cargo)+'</td><td>'+(picked.has(w.number)?mark:'—')+'</td></tr>').join('')+
       '</tbody></table></details>';
   }).join('');
   const additional=r.possible_pct==null?0:Math.max(0,r.possible_pct-r.current_pct);
@@ -362,8 +406,7 @@ function detail(o,r){
   const quotaText=q?(q.onlyUniversal||!q.limit?'Инновационные ФГК исключены':'Инновационные ФГК · лимит '+q.limit+' на станцию · назначено '+q.occupied+' · доступно по лимиту для наряда '+q.remaining):'';
   const u=r.universal;
   const universalText=u?'Универсальные ФГК · лимит '+(u.limit??'по наряду')+' · назначено '+u.occupied+' · доступно по лимиту для наряда '+u.remaining:'';
-  const capText=r.ownerCaps?.length&&r.state!=='complete'?'Подбор / лимит   '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
-  const meta=[orderLabel(o),o.railway,o.load_date,o.owners_raw,o.note].filter(Boolean);
+  const capText=r.ownerCaps?.length&&r.state!=='complete'?(checked?'Подбор':'Прогноз')+' / лимит   '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
   const checks='<p class="conditions">'+meta.map(esc).join(' · ')+'</p>'+
     [capText,quotaText,universalText].filter(Boolean).map(x=>'<p class="limit">'+esc(x)+'</p>').join('')+
     (notices.length?'<div class="warnings">'+notices.map(i=>'<span>'+esc(i)+'</span>').join('')+
@@ -371,8 +414,9 @@ function detail(o,r){
     (r.extraReview?extraForm(o.id,r.extraReview):'')+
     (holds.has(o.id)?'<button class="secondary release" data-id="'+esc(o.id)+'">Подтвердить повторный подбор</button>':'')+
     (o.complex?'<div class="review-row"><label>Собственники через +<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc(ownerDrafts.get(o.id)??(reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div>':'');
-  return '<section class="detail" aria-label="Подбор · '+esc(orderRef(o))+'">'+
-    '<div class="summaryline"><span>Собрано <b>'+r.assigned+' / '+o.quantity+'</b></span><span>В подборке <b>'+r.proposed+'</b></span>'+
+  const summary=checked?'В подборке <b>'+r.wagons.length+'</b>':'Прогноз <b>'+(r.state==='review'?'—':r.proposed)+'</b>';
+  return '<section class="detail" aria-label="'+(checked?'Подбор':'Просмотр')+' · '+esc(orderRef(o))+'">'+
+    '<div class="summaryline"><span>Собрано <b>'+r.assigned+' / '+o.quantity+'</b></span><span>'+summary+'</span>'+
     '<span>Дефицит <b class="'+(r.deficit>0?'deficit':'')+'">'+(r.deficit??'—')+'</b></span>'+
     '<div class="progress" role="img" aria-label="Собрано '+esc(pct(r.current_pct))+', возможно '+esc(pct(r.possible_pct))+'"><i style="width:'+r.current_pct+'%"></i><i style="width:'+additional+'%"></i></div>'+
     '<b>'+pct(r.possible_pct)+'</b></div>'+checks+
@@ -440,14 +484,18 @@ $('notesDialog').addEventListener('click',e=>{
   const r=e.target.getBoundingClientRect();
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)e.target.close();
 });
-$('reviewArea').addEventListener('click',async e=>{
+$('reviewArea').addEventListener('click',e=>{
   const btn=e.target.closest('.locate');
-  if(!btn)return;
-  const id=btn.dataset.id;
-  orderFilter='all';selected.add(id);switchPage('orders');await recalc();
-  const row=rowFor(id);
-  row?.scrollIntoView({block:'start',inline:'nearest'});
-  row?.querySelector('input')?.focus({preventScroll:true});
+  if(btn)showOrder(btn.dataset.id);
+});
+$('selectionText').addEventListener('click',()=>setPane(!paneOpen));
+$('closePane').addEventListener('click',()=>{
+  setPane(false);
+  if(page==='orders')$('selectionText').focus({preventScroll:true});
+});
+$('paneRows').addEventListener('click',e=>{
+  const btn=e.target.closest('.pane-order');
+  if(btn)showOrder(btn.dataset.id);
 });
 $('ordersInput').addEventListener('change',e=>importFile('orders',e.target.files[0]));
 $('reportInput').addEventListener('change',e=>importFile('wagons',e.target.files[0]));
@@ -476,11 +524,11 @@ $('orderFilters').addEventListener('click',e=>{
 $('selectAll').addEventListener('change',e=>{
   for(const id of visibleIds()){
     if(e.target.checked)selected.add(id);
-    else {selected.delete(id);openDetails.delete(id);}
+    else selected.delete(id);
   }
   renderSelection();recalc();
 });
-$('clear').addEventListener('click',()=>{selected.clear();openDetails.clear();renderSelection();recalc();});
+$('clear').addEventListener('click',()=>{selected.clear();renderSelection();recalc();});
 $('removeCompleted').addEventListener('click',archiveSelected);
 $('startCalculation').addEventListener('click',()=>{if(!dispatch||!report||planStarted||selected.size)return;planStarted=true;recalc();});
 $('reviewArea').addEventListener('change',e=>{
@@ -528,7 +576,7 @@ $('orderRows').addEventListener('submit',e=>{
 
 function saveSession(){
   if(!dispatch)return;
-  stored=storeWork({dispatch,report,files,dispatchFingerprint,planStarted,page,orderFilter,oldReport,
+  stored=storeWork({dispatch,report,files,dispatchFingerprint,planStarted,page,orderFilter,paneOpen,oldReport,
     selected:[...selected],completed:[...completed],holds:[...holds],openDetails:[...openDetails],openPaths:[...openPaths],
     mappings,reviewed,history:restoring||historyOf(result)});
 }
@@ -536,7 +584,7 @@ async function resume(){
   const s=readWork();
   if(!s)return;
   dispatch=s.dispatch;dispatch.outstay_allowed=outstayAllowed(dispatch.notes);report=s.report;files=s.files;dispatchFingerprint=s.dispatchFingerprint;
-  planStarted=s.planStarted;page=s.page;orderFilter=s.orderFilter;oldReport=s.oldReport;
+  planStarted=s.planStarted;page=s.page;orderFilter=s.orderFilter;paneOpen=!!s.paneOpen;oldReport=s.oldReport;
   selected=new Set(s.selected);completed=new Set(s.completed);holds=new Set(s.holds);
   for(const id of s.openDetails)openDetails.add(id);
   for(const [k,v] of s.openPaths)openPaths.set(k,v);

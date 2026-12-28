@@ -1,10 +1,10 @@
-import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=13';
-import {orderTiming,reportDay,dateStatus,pickPriority} from './timing.mjs?v=13';
-import {matchGroups} from './groups.mjs?v=13';
-import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=13';
-import {older,optimal} from './allocation.mjs?v=13';
-import {verifyPlan} from './verify.mjs?v=13';
-export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=13';
+import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=14';
+import {orderTiming,reportDay,dateStatus,pickPriority} from './timing.mjs?v=14';
+import {matchGroups} from './groups.mjs?v=14';
+import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=14';
+import {older,optimal} from './allocation.mjs?v=14';
+import {verifyPlan} from './verify.mjs?v=14';
+export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=14';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 // Check the complete report, including already assigned and unavailable wagons.
@@ -111,7 +111,10 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     return {id,dateStatus:o.dateStatus,unmatchedOwners,assigned:actual,surplus,available:pool.length,proposed:proposed.length,innovation,universal:info.universal??null,extraReview:o.extraReview,ownerCaps,current_pct:Math.min(100,Math.round(1000*actual/o.quantity)/10),
       possible_pct:problem.length?null:Math.min(100,Math.round(1000*possible/o.quantity)/10),deficit:problem.length?null:Math.max(0,o.quantity-possible),
       state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
-      issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],wagons:selected?proposed:[],matching:selected?c:[]};
+      issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],
+      // Forecast numbers never enter the joint allocation. The preview
+      // uses the remaining pool after station and ownership limits.
+      wagons:selected?proposed:[],forecast:selected?[]:proposed.map(w=>w.number),matching:selected?c:pool};
   });
   verifyPlan({orders:active,report,rows,selected:selectedSet,assigned,stations,outstay:dispatch.outstay_allowed});
   return {rows,reviews,resolved,matches,members,pendingGroups,progress,report_count:report.wagons.length,empty_count:report.wagons.filter(w=>key(w.cargo)==='порож'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length,

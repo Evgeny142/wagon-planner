@@ -1,5 +1,5 @@
-import {key,ownerKey,ownerCap} from './rules.mjs?v=13';
-import {category,allowance,capped} from './limits.mjs?v=13';
+import {key,ownerKey,ownerCap} from './rules.mjs?v=14';
+import {category,allowance,capped} from './limits.mjs?v=14';
 export const older=(a,b)=>b.hours-a.hours||a.number.localeCompare(b.number);
 function graph(n){return Array.from({length:n},()=>[]);}
 function edge(g,u,v,cap,cost=0){const e={to:v,rev:g[v].length,cap,cost,original:cap};g[u].push(e);g[v].push({to:u,rev:g[u].length-1,cap:0,cost:-cost,original:0});return e;}
