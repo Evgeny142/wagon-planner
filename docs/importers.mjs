@@ -1,7 +1,7 @@
-import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=11';
-import {orderTiming,parseStamp} from './timing.mjs?v=11';
-export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=11';
-export {orderTiming} from './timing.mjs?v=11';
+import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=12';
+import {orderTiming,parseStamp} from './timing.mjs?v=12';
+export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=12';
+export {orderTiming} from './timing.mjs?v=12';
 const MAX=30*1024*1024, TOTAL=100*1024*1024;
 function bytes(data){const b=new Uint8Array(data);if(!b.length||b.length>MAX)throw Error('Файл пуст или больше 30 МБ.');return b;}
 function xml(data,saxLib){
@@ -120,7 +120,10 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
     if(!columns)continue;
     const get=k=>cells[columns[k]]||'';
     const req=get('request').replace(/\s/gu,'');
-    if(/^\d{6,14}(?:\.0)?$/u.test(req)){
+    // Some dispatches contain real orders before a request number is issued.
+    // The order column distinguishes them from merged captions and buyer rows.
+    const unnumbered=!req&&get('order')&&(get('destination')||get('owners_raw'));
+    if(unnumbered||/^\d{6,14}(?:\.0)?$/u.test(req)){
       const q=get('quantity').replace(/\s/gu,'').replace(',','.');
       const qty=Number(q);if(!/^\d+(?:\.0+)?$/u.test(q)||!Number.isSafeInteger(qty)||qty<1||qty>10000)throw Error('Неверное количество: строка '+rowno);
       const row=Object.fromEntries(Object.keys(columns).filter(k=>!['request','quantity'].includes(k)).map(k=>[k,get(k)]));
@@ -137,6 +140,17 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
     }
   }
   if(!orders.length)throw Error('Не найдено ни одной строки наряда. Проверьте формат разнарядки.');
+  // Keep the source ID for planning. Assign display positions only once, before
+  // any filtering or archiving, so identical unnumbered orders stay distinct.
+  const unnumberedGroups=new Map();
+  for(const order of orders)if(!order.request){
+    const group=JSON.stringify([key(order.destination),key(order.order)]);
+    if(!unnumberedGroups.has(group))unnumberedGroups.set(group,[]);
+    unnumberedGroups.get(group).push(order);
+  }
+  for(const group of unnumberedGroups.values())if(group.length>1){
+    group.forEach((order,i)=>{order.position={index:i+1,total:group.length};});
+  }
   return {orders,notes:[...new Set(notes)],dates:[...new Set(dates)],outstay_allowed:notes.some(n=>/отстой/iu.test(n)&&/бер[её]м\s+в\s+погрузку/iu.test(n))&&!notes.some(n=>/отстой/iu.test(n)&&/не\s+(?:бер[её]м|брать|грузим)/iu.test(n))};
 }
 

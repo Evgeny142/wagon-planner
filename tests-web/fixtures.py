@@ -9,6 +9,14 @@ def spreadsheet(ext, request):
          'Кол-во ваг.', 'Род ваг', 'Примечание'],
         [request, '1', 'Пункт А', '5-20', 'А + Б', '2', 'ПВ', 'II очередь'],
     ]
+    if not request.strip():
+        # A buyer continuation, two identical unnumbered orders and a numbered
+        # order at another station must remain distinguishable after import.
+        rows.extend([
+            ['', '', 'Покупатель', '', '', '', '', ''],
+            rows[1].copy(),
+            ['87654321', '1', 'Пункт Б', '5-20', 'А + Б', '1', 'ПВ', ''],
+        ])
     buf = BytesIO()
     with ZipFile(buf, 'w', compression=ZIP_DEFLATED) as z:
         if ext == 'ods':

@@ -1,4 +1,4 @@
-import {makePlan} from './planner.mjs?v=11';
+import {makePlan} from './planner.mjs?v=12';
 
 // Coalesce rapid clicks. At most one active request and one latest snapshot.
 export function calculator(create){

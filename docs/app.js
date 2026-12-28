@@ -1,10 +1,10 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders,readWagons,ownerKey} from './importers.mjs?v=11';
-import {reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './groups.mjs?v=11';
-import {reportTime,freshness} from './timing.mjs?v=11';
-import {calculator} from './background.mjs?v=11';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=11';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=11',import.meta.url),{type:'module'}));
+import {readOrders,readWagons,ownerKey} from './importers.mjs?v=12';
+import {reportGroupMembers,sameGroup,formatGroupDirection,matchedDestination} from './groups.mjs?v=12';
+import {reportTime,freshness} from './timing.mjs?v=12';
+import {calculator} from './background.mjs?v=12';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=12';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=12',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -206,10 +206,20 @@ function restoreOrder(id) {
   renderSelection();
   recalc();
 }
+function orderLabel(o){
+  const suffix=o.position?o.position.index+' из '+o.position.total:'';
+  return [o.order,suffix].filter(Boolean).join(' · ');
+}
+function requestLabel(o){
+  return o.request?'№ '+o.request:'Без номера';
+}
+function orderRef(o){
+  return [requestLabel(o),orderLabel(o)].filter(Boolean).join(' · ');
+}
 function renderCompleted(){
   const orders=dispatch.orders.filter(o=>completed.has(o.id));
   $('completedCount').textContent=orders.length;
-  $('completedRows').innerHTML=orders.map(o=>'<div class="list-row"><div><strong>'+esc(o.destination)+' · '+esc(o.fraction)+'</strong><span class="sub">№ '+esc(o.request)+' · '+esc(o.order)+' · '+o.quantity+' ваг. · '+esc(o.owners_raw)+'</span></div><button type="button" class="secondary restore-order" data-id="'+esc(o.id)+'">Восстановить</button></div>').join('')||'<p class="blank">Выполненных заявок нет</p>';
+  $('completedRows').innerHTML=orders.map(o=>'<div class="list-row"><div><strong>'+esc(o.destination)+' · '+esc(o.fraction)+'</strong><span class="sub">'+esc(orderRef(o))+' · '+o.quantity+' ваг. · '+esc(o.owners_raw)+'</span></div><button type="button" class="secondary restore-order" data-id="'+esc(o.id)+'">Восстановить</button></div>').join('')||'<p class="blank">Выполненных заявок нет</p>';
 }
 function ownerWarning(names){
   return 'В PDF нет совпадений для '+names.map(n=>'«'+n+'»').join(', ')+'. Проверьте написание. Возможно, в отчёте нет вагонов '+(names.length===1?'этого собственника.':'этих собственников.');
@@ -236,7 +246,7 @@ function renderOwnerWarnings(rows){
   if(!byKey.size)return {count:0,html:''};
   const items=[...byKey.values()].map(({labels,orders})=>{
     const links=orders.map(o=>{
-      const description=[matchedDestination(o,result.resolved),'№ '+o.request,o.order,o.fraction,o.quantity+' ваг.',o.note].filter(Boolean).join(' · ');
+      const description=[matchedDestination(o,result.resolved),orderRef(o),o.fraction,o.quantity+' ваг.',o.note].filter(Boolean).join(' · ');
       return '<div class="list-row"><span>'+esc(description)+'</span><button type="button" class="secondary locate" data-id="'+esc(o.id)+'">К наряду</button></div>';
     }).join('');
     return '<details class="unmatched-owner"><summary><strong>'+esc([...labels].join(' / '))+'</strong><span>Нарядов '+orders.length+'</span></summary>'+links+'</details>';
@@ -285,13 +295,13 @@ function render(){
     const r=calculated?byId.get(o.id):null,checked=selected.has(o.id);
     const id=esc(o.id),dest=r?matchedDestination(o,result.resolved):o.destination;
     const sub=[o.railway,o.load_date].filter(Boolean).join(' · '),badges=timingBadges(o,r);
-    const label=esc(dest+' · '+o.request+' · '+o.order);
+    const label=esc(dest+' · '+orderRef(o));
     const expanded=r&&checked&&openDetails.has(o.id);
     const status=r?statusBadge(r):'';
     const warning=r&&r.state!=='review'&&r.notices.length?'<span class="flag" title="'+esc([...r.issues,...r.notices].join(' · '))+'" aria-label="Есть замечания">!</span>':'';
     return '<tr class="order '+(r?.state||'')+(checked?' selected':'')+'" data-id="'+id+'">'+
       '<td class="check"><input aria-label="Выбрать '+label+'" type="checkbox" data-id="'+id+'" '+(checked?'checked':'')+'></td>'+
-      '<td><div class="pair"><span>'+esc(o.request)+'</span><span class="minor" title="'+esc(o.order)+'">'+esc(o.order)+'</span></div></td>'+
+      '<td><div class="pair"><span>'+esc(o.request||'Без номера')+'</span><span class="minor" title="'+esc(orderLabel(o))+'">'+esc(orderLabel(o))+'</span></div></td>'+
       '<td><div class="pair"><strong title="'+esc(dest)+'">'+esc(dest)+'</strong>'+(badges||'<span class="minor" title="'+esc(sub)+'">'+esc(sub)+'</span>')+'</div></td>'+
       '<td>'+esc(o.fraction)+'</td><td>'+ownerCell(o,r)+'</td>'+
       '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+'</td>'+
@@ -350,7 +360,7 @@ function detail(o,r){
   const u=r.universal;
   const universalText=u?'Универсальные ФГК · лимит '+(u.limit??'по наряду')+' · назначено '+u.occupied+' · доступно по лимиту для наряда '+u.remaining:'';
   const capText=r.ownerCaps?.length&&r.state!=='complete'?'Подбор / лимит   '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
-  const meta=[o.order,o.railway,o.load_date,o.owners_raw,o.note].filter(Boolean);
+  const meta=[orderLabel(o),o.railway,o.load_date,o.owners_raw,o.note].filter(Boolean);
   const checks='<p class="conditions">'+meta.map(esc).join(' · ')+'</p>'+
     [capText,quotaText,universalText].filter(Boolean).map(x=>'<p class="limit">'+esc(x)+'</p>').join('')+
     (notices.length?'<div class="warnings">'+notices.map(i=>'<span>'+esc(i)+'</span>').join('')+
@@ -358,7 +368,7 @@ function detail(o,r){
     (r.extraReview?extraForm(o.id,r.extraReview):'')+
     (holds.has(o.id)?'<button class="secondary release" data-id="'+esc(o.id)+'">Подтвердить повторный подбор</button>':'')+
     (o.complex?'<div class="review-row"><label>Собственники через +<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc(ownerDrafts.get(o.id)??(reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div>':'');
-  return '<section class="detail" aria-label="Подбор по заявке '+esc(o.request)+'">'+
+  return '<section class="detail" aria-label="Подбор · '+esc(orderRef(o))+'">'+
     '<div class="summaryline"><span>Собрано <b>'+r.assigned+' / '+o.quantity+'</b></span><span>В подборке <b>'+r.proposed+'</b></span>'+
     '<span>Дефицит <b class="'+(r.deficit>0?'deficit':'')+'">'+(r.deficit??'—')+'</b></span>'+
     '<div class="progress" role="img" aria-label="Собрано '+esc(pct(r.current_pct))+', возможно '+esc(pct(r.possible_pct))+'"><i style="width:'+r.current_pct+'%"></i><i style="width:'+additional+'%"></i></div>'+
@@ -384,8 +394,8 @@ function renderReviews() {
         .filter(([k])=>o[k]&&otherOrders.some(p=>String(p[k]??'')!==String(o[k])))
         .map(([k,label])=>label+': '+o[k]);
       const label=[
-        '№ '+o.request,
-        otherOrders.some(p=>p.order!==o.order)?o.order:'',
+        requestLabel(o),
+        !o.request||otherOrders.some(p=>p.order!==o.order)?orderLabel(o):'',
         x.completed?x.quantity+' ваг. · убран':(current?'собрано ':'будет ')+(x.before+x.eligible)+'/'+x.quantity,
         x.total>1&&!current?'нарядов '+x.count+'/'+x.total:'',
         showOwners?ownerNames.join(', '):'',
@@ -410,7 +420,7 @@ function renderReviews() {
   $('reviewTab').title='Группы без сопоставления, наряды с замечаниями и собственники без совпадений';
   const reviewOrders=checks.map(r=>{
     const o=dispatch.orders.find(o=>o.id===r.id);
-    return '<div class="list-row"><div><strong>'+esc(matchedDestination(o,result.resolved))+' · № '+esc(o.request)+' · '+esc(o.order)+'</strong><span class="sub">'+esc([...r.issues,...r.notices].join(' '))+'</span></div>'+
+    return '<div class="list-row"><div><strong>'+esc(matchedDestination(o,result.resolved))+' · '+esc(orderRef(o))+'</strong><span class="sub">'+esc([...r.issues,...r.notices].join(' '))+'</span></div>'+
       '<button class="secondary locate" type="button" data-id="'+esc(o.id)+'">К наряду</button></div>';
   }).join('');
   $('reviewArea').innerHTML=(reviewOrders?'<h2 class="section-title">Проверить наряды</h2>'+reviewOrders:'')+

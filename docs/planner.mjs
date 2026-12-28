@@ -1,10 +1,10 @@
-import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=11';
-import {orderTiming,reportDay,dateStatus,pickPriority} from './timing.mjs?v=11';
-import {matchGroups} from './groups.mjs?v=11';
-import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=11';
-import {older,optimal} from './allocation.mjs?v=11';
-import {verifyPlan} from './verify.mjs?v=11';
-export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=11';
+import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=12';
+import {orderTiming,reportDay,dateStatus,pickPriority} from './timing.mjs?v=12';
+import {matchGroups} from './groups.mjs?v=12';
+import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=12';
+import {older,optimal} from './allocation.mjs?v=12';
+import {verifyPlan} from './verify.mjs?v=12';
+export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=12';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 // Check the complete report, including already assigned and unavailable wagons.

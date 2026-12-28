@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readOrders,readWagons} from '../docs/importers.mjs';
+import {makePlan,groupId} from '../docs/planner.mjs';
 import sax from '../docs/vendor/sax.js';
 
 function sample(ext,request='12345678'){
@@ -10,6 +11,30 @@ function sample(ext,request='12345678'){
   return new Uint8Array(execFileSync(process.env.PYTHON||'python3',[file,ext,request]));
 }
 for(const ext of ['ods','xlsx']){
+  test(ext+' retains blank request numbers, independent selection and matching',async()=>{
+    const dispatch=await readOrders(sample(ext,ext==='ods'?'':'   '),'demo.'+ext,sax);
+    const [a,b,c]=dispatch.orders;
+    assert.equal(dispatch.orders.length,3);
+    assert.deepEqual(dispatch.orders.map(o=>o.request),['','','87654321']);
+    assert.deepEqual([a.position,b.position],[{index:1,total:2},{index:2,total:2}]);
+    assert.notEqual(a.id,b.id);
+    assert.equal(c.position,undefined);
+    const free=Array.from({length:3},(_,i)=>({number:String(10101010+i),kind:'ПВ',owner:'А',
+      direction:'',cargo:'ПОРОЖ',state:'Исправный',path:'5',hours:42-i}));
+    const both=makePlan(dispatch,{wagons:free},[a.id,b.id]);
+    assert.equal(new Set(both.rows.flatMap(r=>r.wagons.map(w=>w.number))).size,3);
+    const done=makePlan(dispatch,{wagons:free},[a.id,b.id],{},{},[],[a.id]);
+    assert.deepEqual(done.rows.map(r=>r.id),[b.id,c.id]);
+    assert.equal(done.rows[0].proposed,2);
+    const loaded={...free[0],number:'10101020',direction:'Пункт А(7)',cargo:'Щ5-20'};
+    const report={wagons:[loaded,...free]};
+    const pending=makePlan(dispatch,report,[a.id,b.id]);
+    assert.deepEqual(pending.reviews[0].options.map(x=>x.id).sort(),[a.id,b.id].sort());
+    const plan=makePlan(dispatch,report,[a.id,b.id],{[groupId(loaded)]:b.id});
+    assert.deepEqual(plan.rows.map(r=>r.assigned),[0,1,0]);
+    assert.deepEqual(plan.rows.map(r=>r.proposed),[2,1,0]);
+    assert.deepEqual(b.position,{index:2,total:2});
+  });
   test('read compressed '+ext+' and reject a malformed request',async()=>{
     const result=await readOrders(sample(ext),'demo.'+ext,sax);
     assert.deepEqual(result.orders[0].owners,['А','Б']);
