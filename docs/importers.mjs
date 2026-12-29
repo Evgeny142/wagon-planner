@@ -1,7 +1,7 @@
-import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=17';
-import {orderTiming,parseStamp} from './timing.mjs?v=17';
-export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=17';
-export {orderTiming} from './timing.mjs?v=17';
+import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=18';
+import {orderTiming,parseStamp} from './timing.mjs?v=18';
+export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=18';
+export {orderTiming} from './timing.mjs?v=18';
 const MAX=30*1024*1024, TOTAL=100*1024*1024;
 function bytes(data){const b=new Uint8Array(data);if(!b.length||b.length>MAX)throw Error('Файл пуст или больше 30 МБ.');return b;}
 function xml(data,saxLib){
@@ -164,7 +164,23 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
   return {orders,notes:[...new Set(notes)],dates:[...new Set(dates)],outstay_allowed:outstayAllowed(notes)};
 }
 
-export async function readWagons(data,pdf,onProgress=()=>{}){
+// A first page may rule out an older report but never qualifies a winner.
+// For titles without a year require dated arrivals on the page and check
+// that the implied date agrees with their reported dwell time.
+function pageTime(clock,stamp,wagons){
+  if(clock.year)return clock.time;
+  let time=null;
+  for(const w of wagons.values()){
+    const m=w.arrival.match(/^(\d{2})\.(\d{2})\.(\d{4})\s+(\d{1,2})[:.](\d{2})/u);
+    if(!m)continue;
+    const t=parseStamp(stamp,{dates:[m[0]]})?.time;
+    const arrival=Date.UTC(+m[3],+m[2]-1,+m[1],+m[4],+m[5]);
+    if(t==null||time!=null&&t!==time||Math.abs(t-arrival-w.hours*3600000)>86400000)return null;
+    time=t;
+  }
+  return time;
+}
+export async function readWagons(data,pdf,onProgress=()=>{},cutoff){
   const doc=await pdf.getDocument({data:bytes(data),isEvalSupported:false,useSystemFonts:true,disableFontFace:true,useWasm:false}).promise;
   const wagons=new Map(),warnings=[],counts=[];
   let stamp='',clock=null,total=null,duplicates=0,joined=0;
@@ -233,6 +249,10 @@ export async function readWagons(data,pdf,onProgress=()=>{}){
       }
       if(!found)throw Error('Страница '+pageNo+': не найдено ни одного вагона.');
       counts.push(found);page.cleanup();
+      if(pageNo===1&&pages>1&&Number.isFinite(cutoff)){
+        const time=pageTime(clock,stamp,wagons);
+        if(time!=null&&time<cutoff)return {olderThanCutoff:time};
+      }
     }
   }finally{await doc.destroy();}
   if(!stamp||!wagons.size)throw Error('Не найден отчёт «Простой вагонов» с датой.');

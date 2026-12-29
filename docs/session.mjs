@@ -5,7 +5,7 @@ export function storeWork(snapshot){
     sessionStorage.setItem(sessionKey,JSON.stringify(snapshot));
     return true;
   }catch{
-    forgetWork();
+    // A failed setItem is atomic. Leave the last restorable snapshot alone.
     return false;
   }
 }

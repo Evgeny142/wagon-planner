@@ -1,10 +1,10 @@
-import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=17';
-import {orderTiming,reportDay,dateStatus,pickPriority,strictDistance} from './timing.mjs?v=17';
-import {matchGroups} from './groups.mjs?v=17';
-import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=17';
-import {older,optimal} from './allocation.mjs?v=17';
-import {verifyPlan} from './verify.mjs?v=17';
-export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=17';
+import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=18';
+import {orderTiming,reportDay,dateStatus,pickPriority,strictDistance} from './timing.mjs?v=18';
+import {matchGroups} from './groups.mjs?v=18';
+import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=18';
+import {older,optimal} from './allocation.mjs?v=18';
+import {verifyPlan} from './verify.mjs?v=18';
+export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=18';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={},confirmedCounts={}){
@@ -27,6 +27,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     if(!o.ownerKeys.size)push(issues,o.id,'Не заданы допустимые собственники.');
     if(o.complex&&!o.reviewedOwners&&!o.ownerLimits?.entries)push(issues,o.id,'Сверьте составное поле собственников и индивидуальные ограничения.');
     if(fold.has(o.id))push(issues,o.id,'Ранее собранная группа исчезла из отчёта. Проверьте, актуален ли наряд.');
+    o.typeLimits=localCaps(o);
     orders.push(o);
   }
   const {assigned,reviews,resolved,matches,members,pendingGroups}=matchGroups(orders,report,mappings,issues,notices,removed,previous);
@@ -37,7 +38,6 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     o.kindKey=key(o.kind);
     o.destKey=quotaStation(o.destination);
     o.station=stations.get(o.destKey);
-    o.typeLimits=localCaps(o);
     o.localCaps={};
     for(const type of ['innov','universal']){
       const used=get(assigned,o.id).filter(w=>category(w.owner)===type).length;

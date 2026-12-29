@@ -1,4 +1,4 @@
-import {key} from './rules.mjs?v=17';
+import {key} from './rules.mjs?v=18';
 // Queue and strict window are independent, even when both occur in one note.
 export function orderTiming(o){
   const note=key(o.note).replace(/№/gu,'#').normalize('NFKC').toLowerCase();
@@ -82,8 +82,13 @@ export function parseStamp(value,dispatch={}){
 }
 export function reportTime(dispatch,report){
   if(!report?.stamp)return null;
-  const year=report.wagons?.map(w=>w.arrival?.match(/\d{2}\.\d{2}\.\d{4}/u)?.[0]).filter(Boolean)
-    .sort((a,b)=>b.split('.').reverse().join('').localeCompare(a.split('.').reverse().join('')))[0];
+  let year='',latest='';
+  for(const w of report.wagons||[]){
+    const match=w.arrival?.match(/(\d{2})\.(\d{2})\.(\d{4})/u);
+    if(!match)continue;
+    const date=match[3]+match[2]+match[1];
+    if(date>latest){latest=date;year=match[0];}
+  }
   return parseStamp(report.stamp,year?{dates:[year]}:dispatch)?.time??null;
 }
 export function freshness(dispatch,report){

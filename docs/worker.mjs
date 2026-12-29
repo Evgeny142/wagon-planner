@@ -1,4 +1,4 @@
-import {makePlan} from './planner.mjs?v=17';
+import {makePlan} from './planner.mjs?v=18';
 self.onmessage=({data})=>{
   try{self.postMessage({result:makePlan(...data)});}
   catch(e){self.postMessage({error:e.message||'Ошибка расчёта.'});}

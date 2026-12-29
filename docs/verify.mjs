@@ -1,4 +1,4 @@
-import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,quotaStation,innovativeOwner,onlyUniversal,fgk} from './rules.mjs?v=17';
+import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,quotaStation,innovativeOwner,onlyUniversal,fgk} from './rules.mjs?v=18';
 
 // Read the final numbers back from the source report, independently of the
 // optimizer's graph, its candidate arrays and the displayed availability.
@@ -32,6 +32,9 @@ export function verifyPlan({orders,report,rows,selected,assigned,stations,outsta
     const counts=new Map(),types={innov:0,universal:0};
     for(const w of taken)if(ownerKey(w.owner)===fgk)
       types[innovativeOwner(w.owner)?'innov':'universal']++;
+    for(const type of ['innov','universal']){
+      if(types[type]>o.typeLimits?.[type])fail('Состав группы нарушает ограничение наряда ФГК.');
+    }
     for(const item of r.wagons){
       const w=source.get(item.number);
       if(!w||claimed.has(item.number))fail('Вагон отсутствует или учтён дважды. '+item.number);

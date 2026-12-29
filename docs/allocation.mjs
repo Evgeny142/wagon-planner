@@ -1,5 +1,5 @@
-import {key,ownerKey,ownerCap} from './rules.mjs?v=17';
-import {category,allowance,capped} from './limits.mjs?v=17';
+import {key,ownerKey,ownerCap} from './rules.mjs?v=18';
+import {category,allowance,capped} from './limits.mjs?v=18';
 export const older=(a,b)=>b.hours-a.hours||a.number.localeCompare(b.number);
 function graph(n){return Array.from({length:n},()=>[]);}
 function edge(g,u,v,cap,cost=0){const e={to:v,rev:g[v].length,cap,cost,original:cap};g[u].push(e);g[v].push({to:u,rev:g[u].length-1,cap:0,cost:-cost,original:0});return e;}
@@ -91,11 +91,19 @@ function completeSubset(orders,locked,pools,need,candidates){
     for(const o of check)edge(g,targets.get(o.id),t,need.get(o.id));
     return dinic(g,s,t,fixed+total)===fixed+total;
   }
+  // Equal demands with the same constraints are interchangeable for
+  // feasibility. Keep the first subset in the original deterministic order.
+  const signature=options.map(o=>JSON.stringify([need.get(o.id),o.kindKey,
+    [...o.ownerKeys].sort().map(k=>[k,ownerCap(o,k)]),
+    o.station?[o.destKey,allowance(o,'universal'),allowance(o,'innov')]:null]));
+  const excluded=new Set();
   let best=[];
   function visit(pos,chosen,total){
+    while(pos<n&&excluded.has(signature[pos]))pos++;
     if(chosen.length>best.length)best=chosen;
     let bound=chosen.length,used=total;
     for(let i=pos;i<n;i++){
+      if(excluded.has(signature[i]))continue;
       used+=need.get(options[i].id);
       if(used>supply)break;
       bound++;
@@ -103,7 +111,9 @@ function completeSubset(orders,locked,pools,need,candidates){
     if(bound<=best.length)return;
     const o=options[pos],next=chosen.concat(o),sum=total+need.get(o.id);
     if(sum<=supply&&feasible(next,sum))visit(pos+1,next,sum);
+    excluded.add(signature[pos]);
     visit(pos+1,chosen,total);
+    excluded.delete(signature[pos]);
   }
   visit(0,[],0);
   return new Set(locked.concat(best).map(o=>o.id));
@@ -177,8 +187,51 @@ function allocate(orders,pools,need,required){
   return out;
 }
 
+// Only orders sharing actual wagons or a finite station quota compete.
+// Preserve cross-queue rerouting inside each connected component.
+function components(orders,candidates){
+  const parent=new Map(),resource=new Map();
+  function root(o){
+    while(o!==parent.get(o)){
+      parent.set(o,parent.get(parent.get(o)));
+      o=parent.get(o);
+    }
+    return o;
+  }
+  function link(o,k){
+    if(resource.has(k))parent.set(root(o),root(resource.get(k)));
+    else resource.set(k,o);
+  }
+  for(const o of orders){
+    const ws=candidates.get(o.id);
+    if(!ws.length)continue;
+    parent.set(o,o);
+    const classes=new Set();
+    for(const w of ws){
+      link(o,w.number);
+      if(o.station)classes.add(category(w.owner));
+    }
+    for(const type of classes)if(type&&Number.isFinite(o.station[type].remaining))
+      link(o,'quota:'+type+':'+o.destKey);
+  }
+  const groups=new Map();
+  for(const o of parent.keys()){
+    const k=root(o);
+    if(!groups.has(k))groups.set(k,[]);
+    groups.get(k).push(o);
+  }
+  return groups.values();
+}
 export function optimal(orders,candidates,remaining){
-  const need=new Map(remaining),locked=[];
+  const combined=new Map();
+  for(const group of components(orders,candidates)){
+    const need=new Map(group.map(o=>[o.id,remaining.get(o.id)]));
+    for(const [id,ws] of solve(group,candidates,need))combined.set(id,ws);
+  }
+  return combined;
+}
+function solve(orders,candidates,need){
+  const locked=[];
   let out=new Map();
   const ranks=[...new Set(orders.map(o=>o.priority))].sort((a,b)=>a-b);
   for(const rank of ranks){

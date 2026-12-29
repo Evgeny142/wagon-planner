@@ -1,29 +1,26 @@
 import * as pdf from './vendor/pdf.mjs';
-import {readOrders,readWagons,ownerKey,outstayAllowed} from './importers.mjs?v=17';
-import {reportGroupMembers,priorGroups,formatGroupDirection,matchedDestination} from './groups.mjs?v=17';
-import {reportTime,freshness} from './timing.mjs?v=17';
-import {folderFiles,folderCatalog,folderSetting,newerOrder,newerReport} from './folder.mjs?v=17';
-import {calculator} from './background.mjs?v=17';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=17';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=17',import.meta.url),{type:'module'}));
+import {ownerKey,outstayAllowed} from './importers.mjs?v=18';
+import {reportGroupMembers,priorGroups,formatGroupDirection,matchedDestination} from './groups.mjs?v=18';
+import {reportTime,freshness} from './timing.mjs?v=18';
+import {folderController} from './folders.mjs?v=18';
+import {documentReader} from './documents.mjs?v=18';
+import {calculateSnapshot} from './calculation.mjs?v=18';
+import {calculator} from './background.mjs?v=18';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=18';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=18',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pct = n => n == null ? '—' : new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1}).format(n)+'%';
 const stateLabels = {complete:'Собран',possible:'Можно собрать',partial:'Частично',short:'Нет подходящих свободных вагонов',review:'Требуется сверка'};
 let dispatch=null, report=null, result=null, selected=new Set(), mappings={}, reviewed={}, holds=new Set(), completed=new Set(), dispatchFingerprint=null, revision=0;
-let planStarted=false,loading=false,restoring=null,refreshFrom=null,confirmedCounts={};
+let planStarted=false,loading=false,restoring=null,calculating=false,lastGood=null,confirmedCounts={};
 let stored=true,oldReport=false,restored=false;
-const openDetails=new Set(),openPaths=new Map();
+let openDetails=new Set(),openPaths=new Map();
 let files={orders:'',wagons:''};
 const completionKey='wagon-planner:completed:v1';
 const activeOrders=()=>dispatch?.orders.filter(o=>!completed.has(o.id))||[];
 
-// Completed positions remain tied to the exact dispatch file.
-async function fileFingerprint(buffer) {
-  try {return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),b=>b.toString(16).padStart(2,'0')).join('');}
-  catch {return null;}
-}
 function loadCompleted(data,fingerprint) {
   if(fingerprint&&fingerprint===dispatchFingerprint)return new Set(data.orders.filter(o=>completed.has(o.id)).map(o=>o.id));
   if(fingerprint)try {
@@ -43,25 +40,16 @@ function notify(message, error=false) {
   $('alert').textContent=message;
   $('alert').className=error?'error':'';
 }
-async function readDocument(kind,file,progress){
-  if(file.size>30*1024*1024)throw Error('Размер файла превышает 30 МБ.');
-  const buffer=await file.arrayBuffer();
-  if(kind==='orders')return {data:await readOrders(buffer,file.name),fingerprint:await fileFingerprint(buffer)};
-  return {data:await readWagons(buffer,pdf,progress)};
-}
+const readDocument=documentReader(pdf);
 async function importFile(kind,file,parsed=null) {
-  if(!file||loading)return;
+  if(!file||loading||calculating)return false;
   loading=true;
   if(!parsed)pauseForManual();
-  $('ordersInput').disabled=$('reportInput').disabled=true;
+  syncBusy();
   // Loading a PDF after a dispatch is ready is the user's normal signal to
   // start. A preloaded PDF must never trigger the first calculation of a new dispatch.
   const readyDispatch=kind==='wagons'&&dispatch&&!planStarted&&!selected.size?dispatch:null;
   const input=kind==='orders'?$('ordersInput'):$('reportInput');
-  const rollback=parsed&&kind==='wagons'&&dispatch?
-    {report,result,mappings,previousFile:files.wagons,oldReport,restored,confirmedCounts,
-      planStarted,restoring,refreshFrom,holds:new Set(holds)}:null;
-  input.disabled=true;
   if(!parsed)notify('Обрабатываю документ…');
   try {
     const {data,fingerprint}=parsed||await readDocument(kind,file,(n,total)=>notify('Читаю PDF: страница '+n+' из '+total+'…'));
@@ -71,11 +59,10 @@ async function importFile(kind,file,parsed=null) {
       completed=loadCompleted(data,fingerprint);
       dispatchFingerprint=fingerprint;
       dispatch=data;
-      confirmedCounts={};restoring=null;refreshFrom=null;restored=false;
+      confirmedCounts={};restoring=null;restored=false;
       planStarted=false;
       result=null;
       page='orders';paneOpen=false;ownerDrafts.clear();$('tableWrap').scrollTop=0;selected.clear(); mappings={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
-      saveCompleted();
     } else {
       const before=reportTime(dispatch,report),after=reportTime(dispatch,data);
       const older=before!=null&&after!=null&&after<before;
@@ -98,55 +85,52 @@ async function importFile(kind,file,parsed=null) {
     files[kind]=file.name;
     $(kind==='orders'?'ordersFile':'reportFile').textContent=file.name;
     syncFiles();notify('');
-    if(previous)refreshFrom=previous;
-    await recalc(rollback);
-    return true;
+    return await recalc(previous);
   } catch(e) {
     notify(e.message+' Последние успешно загруженные данные сохраняются.',true);
-  } finally {loading=false;$('ordersInput').disabled=$('reportInput').disabled=false;input.value='';folderControls();}
+    return false;
+  } finally {loading=false;input.value='';syncBusy();}
 }
-async function recalc(rollback=null) {
-  const previous=refreshFrom;
-  const seq=++revision;
-  if (!dispatch) return;
-  if(!planStarted||!report){
-    result=null;
-    $('workspace').setAttribute('aria-busy','false');
+function syncBusy(){
+  $('workspace').inert=loading;
+  $('workspace').setAttribute('aria-busy',String(calculating));
+  $('ordersInput').disabled=$('reportInput').disabled=loading||calculating;
+  $('forget').disabled=loading;
+  folderControls();
+}
+async function recalc(previous=null) {
+  const seq=++revision,current=()=>seq===revision;
+  if(!dispatch)return true;
+  calculating=true;syncBusy();
+  try{
+    if(planStarted&&report){
+      const s=snapshot(),counts={...confirmedCounts};
+      await new Promise(resolve=>setTimeout(resolve,0));
+      if(!current())return false;
+      const next=await calculateSnapshot(calculate,s,previous,counts,current);
+      if(!current()||!next)return false;
+      ({result,holds}=next);
+      restoring=null;confirmedCounts={};
+    }else result=null;
+    calculating=false;
+    notify('');render();
+    if(stored)saveCompleted();
+    return true;
+  }catch(e){
+    if(!current())return false;
+    calculating=true;
+    confirmedCounts={};
+    if(lastGood){
+      restoreSnapshot(lastGood.s,lastGood.result,lastGood.restored);
+    }else{
+      planStarted=false;result=null;
+    }
     render();
-    return;
+    notify(e.message+(lastGood?' Восстановлены последние успешные данные.':''),true);
+    return false;
+  }finally{
+    if(current()){calculating=false;syncBusy();}
   }
-  $('workspace').setAttribute('aria-busy','true');
-  try {
-    const payload={dispatch, report, selected:[...selected], mappings, reviewed, holds:[...holds], completed:[...completed], previous:restoring||historyOf(result)};
-    await new Promise(resolve=>setTimeout(resolve,0));
-    if(seq!==revision)return;
-    const next=await calculate([payload.dispatch,payload.report,payload.selected,payload.mappings,payload.reviewed,payload.holds,payload.completed,payload.previous,confirmedCounts]);
-    if (seq!==revision||!next) return;
-    if (previous) {
-      const completed=new Set(previous.rows.filter(r=>r.state==='complete').map(r=>r.id));
-      for (const r of next.rows) {
-        if (completed.has(r.id)&&r.state!=='complete') holds.add(r.id);
-      }
-      if ([...holds].some(id=>!payload.holds.includes(id))) {
-        await recalc(rollback);
-        return;
-      }
-    }
-    result=next;restoring=null;refreshFrom=null;confirmedCounts={};
-    render();
-  } catch(e) {
-    if(seq===revision){
-      if(rollback){
-        ({report,result,mappings,oldReport,restored,confirmedCounts,planStarted,restoring,refreshFrom,holds}=rollback);
-        files.wagons=rollback.previousFile;
-        $('reportFile').textContent=files.wagons;
-        syncFiles();render();
-        throw e;
-      }
-      restoring=restoring||historyOf(result);
-      planStarted=false;result=null;selected.clear();openDetails.clear();notify(e.message,true);render();
-    }
-  } finally {if(seq===revision)$('workspace').setAttribute('aria-busy','false');}
 }
 let page='orders',orderFilter='all',paneOpen=false;
 const ownerDrafts=new Map();
@@ -262,13 +246,11 @@ function archiveSelected() {
   if(planStarted&&orders.some(o=>result?.rows.find(x=>x.id===o.id)?.state!=='complete')&&
       !window.confirm('Некоторые выбранные наряды не подтверждены отчётом как полностью собранные. Убрать выбранные наряды ('+orders.length+') как выполненные?'))return;
   for(const o of orders){completed.add(o.id);selected.delete(o.id);openDetails.delete(o.id);}
-  saveCompleted();
   renderSelection();
   recalc();
 }
 function restoreOrder(id) {
   if(!completed.delete(id))return;
-  saveCompleted();
   renderSelection();
   recalc();
 }
@@ -359,7 +341,7 @@ function render(){
   saveSession();
   const messages=[restored?'Работа восстановлена в этой вкладке. Проверьте время отчёта.':'',
     oldReport?'Открыт более ранний PDF.':'',report?freshness(dispatch,report):'',...(report?.warnings||[]),
-    stored?'':'Сохранение в этой вкладке недоступно. После обновления потребуется загрузить файлы заново.'].filter(Boolean);
+    stored?'':'Не удалось сохранить последние изменения. После обновления проверьте данные.'].filter(Boolean);
   $('dataNotice').hidden=!messages.length;$('dataNotice').textContent=messages.join(' ');
   if(wasFocused)rowFor(wasFocused)?.querySelector('input')?.focus({preventScroll:true});
 }
@@ -547,6 +529,7 @@ $('reviewArea').addEventListener('change',e=>{
   // Release only competing automatic choices for this correction. Other
   // destinations and explicit assignments retain their previous decisions.
   const ids=new Set(g.options.flatMap(x=>x.ids));
+  result={...result,matches:{...result.matches}};
   for(const other of result.resolved)
     if(other.id===id||!other.manual&&ids.has(other.chosen))delete result.matches[other.id];
   recalc();
@@ -578,23 +561,33 @@ $('orderRows').addEventListener('submit',e=>{
   confirmedCounts[id]=values;notify('');recalc();
 });
 
-function saveSession(){
-  if(!dispatch)return;
-  stored=storeWork({dispatch,report,files,dispatchFingerprint,planStarted,page,orderFilter,paneOpen,oldReport,
+// The documents and finished plan are immutable. Copy only editable state.
+function snapshot(){
+  return {dispatch,report,files:{...files},dispatchFingerprint,planStarted,page,orderFilter,paneOpen,oldReport,
     selected:[...selected],completed:[...completed],holds:[...holds],openDetails:[...openDetails],openPaths:[...openPaths],
-    mappings,reviewed,history:restoring||historyOf(result)});
+    mappings:{...mappings},reviewed:{...reviewed},history:restoring||historyOf(result)};
+}
+function saveSession(){
+  if(!dispatch||calculating)return;
+  const s=snapshot();
+  lastGood={s,result,restored};
+  stored=storeWork(s);
+}
+function restoreSnapshot(s,plan,fromStorage){
+  ({dispatch,report,dispatchFingerprint,planStarted,page,orderFilter,oldReport}=s);
+  files={...s.files};paneOpen=!!s.paneOpen;result=plan;
+  selected=new Set(s.selected);completed=new Set(s.completed);holds=new Set(s.holds);
+  openDetails=new Set(s.openDetails);openPaths=new Map(s.openPaths);
+  mappings={...s.mappings};reviewed={...s.reviewed};restoring=plan?null:s.history;restored=fromStorage;
+  $('ordersFile').textContent=files.orders;$('reportFile').textContent=files.wagons;
+  syncFiles();
 }
 async function resume(){
   const s=readWork();
   if(!s)return;
-  dispatch=s.dispatch;dispatch.outstay_allowed=outstayAllowed(dispatch.notes);report=s.report;files=s.files;dispatchFingerprint=s.dispatchFingerprint;
-  planStarted=s.planStarted;page=s.page;orderFilter=s.orderFilter;paneOpen=!!s.paneOpen;oldReport=s.oldReport;
-  selected=new Set(s.selected);completed=new Set(s.completed);holds=new Set(s.holds);
-  for(const id of s.openDetails)openDetails.add(id);
-  for(const [k,v] of s.openPaths)openPaths.set(k,v);
-  mappings=s.mappings;reviewed=s.reviewed;restoring=s.history;restored=true;
-  $('ordersFile').textContent=files.orders;$('reportFile').textContent=files.wagons;
-  syncFiles();await recalc();
+  s.dispatch.outstay_allowed=outstayAllowed(s.dispatch.notes);
+  restoreSnapshot(s,null,true);
+  await recalc();
 }
 $('forget').addEventListener('click',async()=>{
   if(!window.confirm('Очистить загруженные данные, отметки и подборку этой вкладки и отключить папку? Исходные файлы сохранятся.'))return;
@@ -604,194 +597,8 @@ $('forget').addEventListener('click',async()=>{
   location.reload();
 });
 
-// The folder is read-only. Only a user gesture can open the picker or renew
-// permission. No timer should ever prompt or interrupt an operator's edits.
-const nativeFolders=typeof window.showDirectoryPicker==='function';
-let directory=null,auto=true,access=false,scanning=false,generation=0;
-let catalog=folderCatalog(readDocument),pending=null,declined='',lastCheck=0;
-let memoryOnly=false,initializing=true;
-function folderControls(){
-  const connected=!!directory;
-  $('folderLabel').textContent=connected?(!access?'Доступ к папке':auto?'Авто · 30 с':'Папка · пауза'):
-    nativeFolders?(dispatch?'Папка':'Подключить папку'):'Выбрать папку';
-  $('chooseFolder').title=connected?'Рабочая папка «'+directory.name+'» · настройки':'Выбрать папку с разнарядкой и PDF';
-  $('scanFolder').hidden=!connected;
-  $('scanFolder').textContent=scanning?'Проверяю…':access?'Обновить':'Разрешить';
-  $('scanFolder').disabled=scanning||loading;
-  $('acceptDispatch').disabled=$('keepDispatch').disabled=scanning||loading;
-  $('folderName').textContent=directory?.name||'';
-  $('lastScan').textContent=(lastCheck?'Последняя проверка в '+new Date(lastCheck).toLocaleTimeString('ru-RU'):'Папка ещё не проверена')+
-    (memoryOnly?' · доступ только до закрытия страницы':'');
-  $('autoScan').checked=auto;
-  if(dispatch&&connected)$('reportAction').textContent='PDF вручную';
-  else if(dispatch)$('reportAction').textContent=report?'Обновить отчёт':'Загрузить отчёт';
-}
-function folderNotice(text='',offer=null){
-  pending=offer;
-  $('onceFolder').hidden=true;
-  $('folderNotice').hidden=!text;
-  $('folderMessage').textContent=text;
-  $('acceptDispatch').hidden=$('keepDispatch').hidden=!offer;
-}
-function resetFolder(handle){
-  generation++;
-  directory=handle;access=!!handle;lastCheck=0;declined='';scanning=false;memoryOnly=false;
-  catalog=folderCatalog(readDocument);
-  $('folderLog').textContent='';
-  folderNotice();folderControls();
-}
-async function rememberFolder(){
-  try{await folderSetting(directory?{directory,auto}:null);memoryOnly=false;}
-  catch{memoryOnly=true;}
-  folderControls();
-}
-async function disconnectFolder(){
-  resetFolder(null);
-  await rememberFolder();
-}
-function pauseForManual(){
-  generation++;scanning=false;folderNotice();
-  if(directory&&auto){
-    auto=false;
-    rememberFolder();
-    folderNotice('Автообновление приостановлено после ручного выбора файла. Включить его можно в настройках папки.');
-  }
-  folderControls();
-}
-function newDispatch(item){
-  return newerOrder(item,dispatch,dispatchFingerprint,files.orderModified);
-}
-function blocked(){
-  return loading||$('workspace').getAttribute('aria-busy')==='true'||
-    document.activeElement?.matches('.ownerInput,.extra input,.match-select')||!!document.querySelector('dialog[open]');
-}
-async function applyDocuments(pair,decision=''){
-  const orders=pair.orders,idleReport=pair.wagons;
-  const orderId=orders?.fingerprint||orders?.id;
-  if(dispatch&&newDispatch(orders)&&orderId!==declined&&decision!=='accept'){
-    const date=orders.data.dates?.[0]||'';
-    folderNotice('Новая разнарядка «'+orders.name+'» '+date+'. При переходе текущий выбор и сопоставления сбросятся.',pair);
-    return;
-  }
-  const changed=newDispatch(orders)&&(!dispatch||decision==='accept');
-  if(changed&&!await importFile('orders',orders,orders))return;
-  if(dispatch&&newerReport(idleReport,dispatch,report)){
-    if(!await importFile('wagons',idleReport,idleReport))return;
-  }else if(changed&&report&&!freshness(dispatch,report)){
-    planStarted=true;await recalc();
-  }
-  const errors=pair.errors;
-  $('folderLog').textContent=errors.slice(0,5).map(x=>x.name+' — '+x.message).join('\n');
-  const recent=errors.find(x=>!pair[x.kind]||x.modified>=pair[x.kind].modified);
-  if(recent)folderNotice('Не удалось прочитать «'+recent.name+'». '+recent.message+' Используются последние доступные данные.');
-  else if(!dispatch)folderNotice('В папке пока нет разнарядки. Сохраните в неё файл ODS, XLSX или XLSM.');
-  else if(!report)folderNotice('Разнарядка загружена. В папке пока нет подходящего PDF.');
-  else if(!orders&&!idleReport)folderNotice('В папке нет документов для обновления. Текущие данные сохранены.');
-  else if(!directory)folderNotice('Папка проверена разово. Для следующего обновления выберите её снова.');
-  else folderNotice();
-}
-async function checkFolder(manual=false,once=null){
-  if(scanning||(!directory&&!once)||loading||(!manual&&(!auto||!access||document.hidden||blocked())))return;
-  const ticket=generation,active=()=>ticket===generation;
-  scanning=true;folderControls();
-  try{
-    if(!once){
-      const mode={mode:'read'};
-      const allowed=manual?await directory.requestPermission(mode):await directory.queryPermission(mode);
-      if(!active())return;
-      access=allowed==='granted';
-      if(!access){folderNotice('Для проверки папки нажмите «Разрешить».');return;}
-    }
-    const items=once||await folderFiles(directory);
-    if(!active())return;
-    if(!dispatch)folderNotice('Ищу разнарядку и отчёт в папке…');
-    const pair=await catalog(items,dispatch,active);
-    if(!active()||!pair)return;
-    if(blocked()){
-      if(manual)folderNotice('Завершите текущую правку и нажмите «Обновить».');
-      return;
-    }
-    lastCheck=Date.now();
-    await applyDocuments(pair);
-  }catch(e){
-    if(!active())return;
-    if(e.name==='NotAllowedError'||e.name==='SecurityError')access=false;
-    folderNotice(access?'Папка недоступна. Проверьте её расположение или выберите другую папку.':'Нет доступа к папке. Разрешите чтение или выберите папку заново.');
-  }finally{if(active()){scanning=false;folderControls();}}
-}
-function oneOff(){
-  if('webkitdirectory' in $('folderInput'))$('folderInput').click();
-  else folderNotice('Этот браузер не поддерживает выбор папки. Используйте ручную загрузку файлов.');
-}
-async function chooseFolder(){
-  if(!nativeFolders)return oneOff();
-  try{
-    const handle=await window.showDirectoryPicker({id:'wagon-planner',mode:'read'});
-    auto=true;resetFolder(handle);
-    await rememberFolder();
-    await checkFolder();
-  }catch(e){
-    if(e.name!=='AbortError'){
-      folderNotice('Браузер запретил подключение папки. Можно загрузить документы вручную.');
-      $('onceFolder').hidden=!('webkitdirectory' in $('folderInput'));
-    }
-  }
-}
-$('onceFolder').onclick=oneOff;
-$('folderInput').addEventListener('change',async e=>{
-  const items=Array.from(e.target.files).filter(f=>!f.webkitRelativePath||f.webkitRelativePath.split('/').length===2);
-  e.target.value='';
-  if(directory)await disconnectFolder();
-  else resetFolder(null);
-  await checkFolder(true,items);
+const {folderControls,pauseForManual,disconnectFolder,startFolders}=folderController({
+  $,readDocument,importFile,getState:()=>({dispatch,report,files,dispatchFingerprint,loading:loading||calculating}),
+  startPlan:()=>{planStarted=true;return recalc();}
 });
-$('chooseFolder').onclick=()=>directory?$('folderDialog').showModal():chooseFolder();
-$('closeFolder').onclick=()=>$('folderDialog').close();
-$('replaceFolder').onclick=()=>{$('folderDialog').close();chooseFolder();};
-$('disconnectFolder').onclick=()=>{$('folderDialog').close();disconnectFolder();};
-$('scanFolder').onclick=()=>checkFolder(true);
-$('autoScan').onchange=()=>{
-  auto=$('autoScan').checked;
-  if(!auto){generation++;scanning=false;}
-  folderControls();rememberFolder();
-};
-$('folderDialog').addEventListener('close',()=>{if(auto&&access&&Date.now()-lastCheck>=30000)checkFolder();});
-$('acceptDispatch').onclick=async()=>{
-  if(!pending||loading||scanning)return;
-  const pair=pending;folderNotice();
-  await applyDocuments(pair,'accept');
-};
-$('keepDispatch').onclick=async()=>{
-  if(!pending||loading||scanning)return;
-  const pair=pending;declined=pair.orders.fingerprint||pair.orders.id;
-  folderNotice();
-  await applyDocuments(pair);
-};
-async function restoreFolder(){
-  if(!nativeFolders){
-    $('firstHint').textContent='Выберите папку с выгрузками или загрузите файлы вручную.';
-    $('folderIntro').textContent='В этом браузере папку можно проверить разово. Для автообновления нужен доступ к папке в Chrome или Edge.';
-    if(!('webkitdirectory' in $('folderInput'))){
-      $('firstHint').textContent='Выберите разнарядку и отчёт вручную.';
-      $('folderIntro').hidden=$('chooseFolder').hidden=true;
-    }
-    folderControls();return;
-  }
-  const ticket=generation;
-  try{
-    const saved=await folderSetting();
-    if(!saved?.directory||ticket!==generation)return;
-    const grant=await saved.directory.queryPermission({mode:'read'});
-    if(ticket!==generation)return;
-    auto=saved.auto!==false;resetFolder(saved.directory);
-    access=grant==='granted';folderControls();
-    if(!access)folderNotice('Подтвердите чтение папки «'+directory.name+'» кнопкой «Разрешить».');
-    else if(auto)await checkFolder();
-  }catch{folderControls();}
-}
-resume().catch(()=>{forgetWork();notify('Не удалось восстановить работу. Загрузите файлы заново.',true);})
-  .then(restoreFolder).finally(()=>{initializing=false;});
-setInterval(()=>{if(!initializing)checkFolder();},30000);
-document.addEventListener('visibilitychange',()=>{
-  if(!initializing&&!document.hidden&&Date.now()-lastCheck>=30000)checkFolder();
-});
+resume().catch(()=>{notify('Не удалось восстановить работу. Загрузите файлы заново.',true);}).then(startFolders);

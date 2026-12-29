@@ -1,6 +1,6 @@
-import {pairGroups} from './allocation.mjs?v=17';
-import {category,localCaps} from './limits.mjs?v=17';
-import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=17';
+import {pairGroups} from './allocation.mjs?v=18';
+import {category} from './limits.mjs?v=18';
+import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=18';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);
@@ -86,19 +86,23 @@ function distribute(groups,assign,orders){
     for(const {c,o} of pairGroups([...batch],priority))assign(c,o);
   }
 }
-function allowedComposition(o,ws){
-  const limits=localCaps(o),counts=new Map();
+function allowedComposition(o,ws,manual=false){
+  const limits={...o.typeLimits},counts=new Map();
   for(const w of ws){
     const type=category(w.owner);
     if(type&&--limits[type]<0)return false;
     const k=ownerKey(w.owner);
     counts.set(k,(counts.get(k)||0)+1);
   }
+  if(ws.length>o.quantity&&o.ownerLimits?.entries)
+    return o.ownerLimits.entries.every(e=>(counts.get(e.key)||0)>=e.count);
   if(o.ownerLimits?.mode==='total')
     return o.ownerLimits.entries.every(e=>(counts.get(e.key)||0)<=e.count);
   if(o.ownerLimits?.mode==='additional'){
     const allowed=o.ownerLimits.entries.reduce((n,e)=>n+Math.min(e.count,counts.get(e.key)||0),0);
-    return allowed>0&&ws.length-allowed<=o.ownerLimits.prepared;
+    // An operator can identify the initial prepared batch even if none
+    // of its owners appear in the instructions for the remaining wagons.
+    return (manual||allowed>0)&&ws.length-allowed<=o.ownerLimits.prepared;
   }
   return true;
 }
@@ -125,7 +129,7 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
   const before=(o,c)=>removed.has(o.id)?0:get(assigned,o.id).length-(c.chosen===o.id?c.comp.get(o.id).length:0);
   const capacity=(o,c)=>o.quantity-before(o,c);
   const eligible=(o,c)=>c.comp.get(o.id).length;
-  const fits=(o,c)=>{
+  const fits=(o,c,manual=false)=>{
     const n=eligible(o,c);
     if(!n)return false;
     if(n>capacity(o,c)){
@@ -134,12 +138,11 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
       if(before(o,c)!==0||n!==c.ws.length)return false;
       if(c.plausible.some(x=>x.quantity>=n&&eligible(x,c)===n))return false;
     }
-    if(o.ownerLimits?.mode!=='additional')return true;
-    // Unspecified owners can already belong to the initial equipped volume,
-    // but never become candidates for new picks. Bound them across groups.
-    const other=ws=>ws.filter(w=>!o.ownerKeys.has(ownerKey(w.owner))).length;
-    const previous=removed.has(o.id)?0:other(get(assigned,o.id))-(c.chosen===o.id?other(c.comp.get(o.id)):0);
-    return previous+other(c.comp.get(o.id))<=o.ownerLimits.prepared;
+    // Every path (new, retained, manual, fallback) must check the complete
+    // composition. Do not count this group's own wagons twice when editing.
+    const all=get(assigned,o.id);
+    const combined=c.chosen===o.id&&!removed.has(o.id)?all:all.concat(c.comp.get(o.id));
+    return allowedComposition(o,combined,manual);
   };
   function variants(c){
     const buckets=new Map();
@@ -148,7 +151,7 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
       push(buckets,signature,o);
     }
     return [...buckets.values()].map(all=>{
-      const free=all.filter(o=>fits(o,c));
+      const free=all.filter(o=>fits(o,c,true));
       if(!free.length)return null;
       const o=free.find(x=>x.id===c.chosen)||free.find(x=>before(x,c)===0)||free.slice().sort((a,b)=>before(b,c)-before(a,c))[0];
       return {id:o.id,ids:free.map(x=>x.id),count:free.length,total:all.length,freeCount:free.filter(x=>before(x,c)===0).length,
@@ -156,7 +159,7 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
     }).filter(Boolean).sort((a,b)=>Number(a.completed)-Number(b.completed)||Number(b.before+b.eligible===b.quantity)-Number(a.before+a.eligible===a.quantity)||b.eligible-a.eligible);
   }
   function assign(c,o,manual=false){
-    if(!o||!c.plausible.includes(o)||!fits(o,c))return false;
+    if(!o||!c.plausible.includes(o)||!fits(o,c,manual))return false;
     c.chosen=o.id;c.manual=manual;matches[c.id]=o.id;
     if(!removed.has(o.id)){
       const allowed=c.comp.get(o.id);
@@ -195,7 +198,7 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
     if(c.plausible.some(o=>removed.has(o.id)&&fits(o,c)||o.complex&&initialIssues.has(o.id)))continue;
     c.targets=new Set(c.plausible.filter(o=>!removed.has(o.id)&&!initialIssues.has(o.id)&&
       !before(o,c)&&eligible(o,c)===c.ws.length&&c.ws.length<=o.quantity&&
-      fits(o,c)&&allowedComposition(o,c.ws)));
+      fits(o,c)));
     if(c.targets.size)pending.push(c);
   }
   distribute(pending,assign,orders);
@@ -234,7 +237,7 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
   // those orders are empty. Fully filled rows stay excluded.
   for(const c of contexts)if(!c.chosen){
     const noVariant=variants(c).length===0;
-    for(const o of c.plausible)if(!removed.has(o.id)&&(fits(o,c)||((o.complex||noVariant)&&capacity(o,c)>0)))push(issues,o.id,'Требуется сопоставление группы с нарядом.');
+    for(const o of c.plausible)if(!removed.has(o.id)&&(fits(o,c,true)||((o.complex||noVariant)&&capacity(o,c)>0)))push(issues,o.id,'Требуется сопоставление группы с нарядом.');
   }
   const reviews=[],resolved=[];
   for(const c of contexts){
@@ -246,7 +249,7 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
       options.push({...option,redistribute:true});
     }
     const estimated=!!c.chosen&&!c.manual&&c.plausible.filter(o=>!removed.has(o.id)&&
-      eligible(o,c)===c.ws.length&&c.ws.length<=o.quantity).length>1;
+      eligible(o,c)===c.ws.length&&c.ws.length<=o.quantity&&allowedComposition(o,c.ws)).length>1;
     const record={id:c.id,direction:c.ws[0].direction,fraction:c.ws[0].cargo,count:c.ws.length,
       owners:[...new Set(c.ws.map(w=>w.owner))].sort(),options,chosen:c.chosen,manual:c.manual,estimated,reason:c.reason,
       choice:c.chosen&&c.chosen!=='__ignore__'?byId.get(c.chosen)?.id:''};

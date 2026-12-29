@@ -99,3 +99,22 @@ test('outstay requires explicit unconditional dispatch permission',()=>{
     ['Вагоны из отстоя берем в погрузку только по согласованию'],['Вагоны из отстоя можно брать под погрузку для А']])
     assert.equal(outstayAllowed(rules),false);
 });
+
+test('older multipage PDF can stop after its dated first page, equal and ambiguous times cannot',async()=>{
+  let seen=[],closed=0;
+  async function scan(time,cutoff){
+    seen=[];
+    const pages=[page(time,['12345678']),page('', ['87654321'],2)];
+    return readWagons([1],{getDocument:()=>({promise:Promise.resolve({
+      numPages:2,getPage:async i=>{seen.push(i);return pages[i-1];},destroy(){closed++;}
+    })})},undefined,cutoff);
+  }
+  const stamp='19 декабря 2026 06 час 49 мин',time=Date.UTC(2026,11,19,6,49);
+  assert.deepEqual(await scan(stamp,time+1),{olderThanCutoff:time});
+  assert.deepEqual(seen,[1]);
+  assert.equal((await scan(stamp,time)).wagons.length,2);
+  assert.deepEqual(seen,[1,2]);
+  assert.equal((await scan(clock,time+1)).wagons.length,2);
+  assert.deepEqual(seen,[1,2]);
+  assert.equal(closed,3);
+});
