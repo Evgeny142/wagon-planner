@@ -1,15 +1,15 @@
 import * as pdf from './vendor/pdf.mjs';
-import {ownerKey,outstayAllowed} from './importers.mjs?v=19';
-import {reportGroupMembers,formatGroupDirection,matchedDestination} from './groups.mjs?v=19';
-import {exchangeMenus,changeGroup,carryAssignments} from './exchanges.mjs?v=19';
-import {groupPicker} from './picker.mjs?v=19';
-import {reportTime,freshness} from './timing.mjs?v=19';
-import {folderController} from './folders.mjs?v=19';
-import {documentReader} from './documents.mjs?v=19';
-import {calculateSnapshot} from './calculation.mjs?v=19';
-import {calculator} from './background.mjs?v=19';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=19';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=19',import.meta.url),{type:'module'}));
+import {ownerKey,outstayAllowed} from './importers.mjs?v=20';
+import {reportGroupMembers,formatGroupDirection,matchedDestination} from './groups.mjs?v=20';
+import {exchangeMenus,changeGroup,carryAssignments} from './exchanges.mjs?v=20';
+import {groupPicker} from './picker.mjs?v=20';
+import {reportTime,freshness} from './timing.mjs?v=20';
+import {folderController} from './folders.mjs?v=20';
+import {documentReader} from './documents.mjs?v=20';
+import {calculateSnapshot} from './calculation.mjs?v=20';
+import {calculator} from './background.mjs?v=20';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=20';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=20',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -65,7 +65,7 @@ async function importFile(kind,file,parsed=null) {
       confirmedCounts={};restoring=null;restored=false;
       planStarted=false;
       result=null;
-      page='orders';paneOpen=false;ownerDrafts.clear();$('tableWrap').scrollTop=0;selected.clear(); mappings={};origins={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
+      page='orders';paneOpen=false;ownerDrafts.clear();window.scrollTo(0,0);selected.clear(); mappings={};origins={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
     } else {
       const before=reportTime(dispatch,report),after=reportTime(dispatch,data);
       const older=before!=null&&after!=null&&after<before;
@@ -160,10 +160,9 @@ function syncFiles(){
 function reveal(id){
   const row=rowFor(id),detail=row?.nextElementSibling;
   if(!detail?.classList.contains('inline'))return;
-  const wrap=$('tableWrap'),box=wrap.getBoundingClientRect();
-  const top=row.getBoundingClientRect().top-box.top-$('orders').tHead.offsetHeight;
-  const below=detail.getBoundingClientRect().bottom-box.bottom;
-  if(top<0||below>0)wrap.scrollTop+=Math.min(top,Math.max(0,below));
+  const top=row.getBoundingClientRect().top-$('orders').tHead.offsetHeight;
+  const below=detail.getBoundingClientRect().bottom-window.innerHeight;
+  if(top<0||below>0)window.scrollBy(0,Math.min(top,Math.max(0,below)));
 }
 function toggle(id,checked){
   if(completed.has(id))return;
@@ -234,8 +233,7 @@ function showOrder(id){
   render();
   const row=rowFor(id);
   if(!row)return;
-  const wrap=$('tableWrap');
-  wrap.scrollTop+=row.getBoundingClientRect().top-wrap.getBoundingClientRect().top-$('orders').tHead.offsetHeight;
+  window.scrollBy(0,row.getBoundingClientRect().top-$('orders').tHead.offsetHeight);
   row.querySelector('.fold')?.focus({preventScroll:true});
 }
 function archiveSelected() {
@@ -284,19 +282,19 @@ function pickCount(r,checked){
   if(checked)return '<b>'+r.proposed+'</b>';
   return r.proposed?'<span class="estimate" title="Прогноз до выбора наряда">до '+r.proposed+'</span>':'0';
 }
-const picker=groupPicker($('groupPicker'),esc,async(id,group)=>{
+const picker=groupPicker($('groupPicker'),esc,async(id,group,keyboard)=>{
   if(loading||calculating||!menus.has(id))return;
   const edit=changeGroup(menus.get(id),id,group,result,mappings,origins);
   if(!edit)return;
   ({mappings,origins}=edit);
   result={...result,matches:edit.matches};
   await recalc();
-  rowFor(id)?.querySelector('.group-number')?.focus({preventScroll:true});
+  if(keyboard)rowFor(id)?.querySelector('.group-number')?.focus({preventScroll:true});
 });
 function render(){
   picker.close();
   const calculated=planStarted&&!!result;
-  const scroll=$('tableWrap'),offset=scroll.scrollTop,left=scroll.scrollLeft;
+  const scroll=$('tableWrap'),left=scroll.scrollLeft;
   const focus=document.activeElement,wasFocused=focus?.matches('#orderRows input[type=checkbox]')?focus.dataset.id:null;
   $('empty').hidden=true;$('workspace').hidden=false;$('forget').hidden=false;
   const audit=report?.audit;
@@ -348,7 +346,7 @@ function render(){
       (expanded?'<tr class="inline"><td colspan="'+(r?10:6)+'">'+detail(o,r,checked)+'</td></tr>':'');
   }).join('')||'<tr><td class="blank" colspan="'+(calculated?10:6)+'">'+empty+'</td></tr>';
   renderSelection();renderPane(byId);renderCompleted();renderReviews();switchPage(page);
-  scroll.scrollTop=offset;scroll.scrollLeft=left;
+  scroll.scrollLeft=left;
   saveSession();
   const messages=[restored?'Работа восстановлена в этой вкладке. Проверьте время отчёта.':'',
     oldReport?'Открыт более ранний PDF.':'',report?freshness(dispatch,report):'',...(report?.warnings||[]),
@@ -398,7 +396,7 @@ function detail(o,r,checked){
   const universalText=u?'Универсальные ФГК · лимит '+(u.limit??'по наряду')+' · назначено '+u.occupied+' · доступно по лимиту для наряда '+u.remaining:'';
   const capText=r.ownerCaps?.length&&r.state!=='complete'?(checked?'Подбор':'Прогноз')+' / лимит   '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
   if(result.resolved.some(g=>g.estimated&&g.chosen===o.id))
-    meta.push(menus.has(o.id)?'Группа подобрана автоматически. Для замены нажмите на номер рядом со станцией.':'Группа распределена расчётно. Изменить можно в разделе «Сверка» → «Сопоставленные группы».');
+    meta.push(menus.has(o.id)?'Группа подобрана автоматически. Для замены нажмите на стрелку рядом со станцией.':'Группа распределена расчётно. Изменить можно в разделе «Сверка» → «Сопоставленные группы».');
   const checks='<p class="conditions">'+meta.map(esc).join(' · ')+'</p>'+
     [capText,quotaText,universalText].filter(Boolean).map(x=>'<p class="limit">'+esc(x)+'</p>').join('')+
     (notices.length?'<div class="warnings">'+notices.map(i=>'<span>'+esc(i)+'</span>').join('')+
@@ -516,7 +514,6 @@ $('orderFilters').addEventListener('click',e=>{
   const button=e.target.closest('button[data-filter]');
   if(!button||button.dataset.filter===orderFilter)return;
   orderFilter=button.dataset.filter;
-  $('tableWrap').scrollTop=0;
   render();
 });
 $('selectAll').addEventListener('change',e=>{
@@ -555,7 +552,7 @@ $('reviewArea').addEventListener('change',e=>{
 $('orderRows').addEventListener('click',e=>{
   const pathSummary=e.target.closest('.group > summary');
   if(pathSummary){const el=pathSummary.parentElement;openPaths.set(el.dataset.path,!el.open);saveSession();return;}
-  if(e.target.closest('.to-review')){switchPage('review');$('reviewArea').scrollTop=0;return;}
+  if(e.target.closest('.to-review')){switchPage('review');$('reviewTab').scrollIntoView({block:'nearest'});return;}
   if(e.target.matches('.confirmOwners')) {
     const id=e.target.dataset.id, input=[...document.querySelectorAll('.ownerInput')].find(x=>x.dataset.id===id);
     const names=input.value.split('+').map(x=>x.trim()).filter(Boolean);

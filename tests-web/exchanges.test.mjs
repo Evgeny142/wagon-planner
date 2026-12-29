@@ -104,3 +104,20 @@ test('unknown group IDs and the current group leave the plan untouched',()=>{
   for(const id of ['unknown',menu.current.id])assert.equal(changeGroup(menu,'1',id,plan,{},{}),null);
   assert.deepEqual(plan.matches,copy);
 });
+
+test('inline group control prints just the index and keeps unnumbered and unassigned states accessible',async t=>{
+  const {groupPicker}=await import('../docs/picker.mjs');
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'window');
+  Object.defineProperty(globalThis,'window',{value:{addEventListener(){}},configurable:true});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,'window',previous);else delete globalThis.window;});
+  const {label}=groupPicker({addEventListener(){}},s=>s,()=>{});
+  const station=order('a');
+  const display=current=>label(station,{current},station.destination,station.request);
+  const number=html=>html.match(/<button[^>]*>([^<]*)<\/button>/u)?.[1];
+  assert.equal(number(display({direction:'Пункт(12)',count:4,manual:true})),'12');
+  assert.equal(number(display({direction:'Пункт(2)',count:4})),'2');
+  const plain=display({direction:'Пункт',count:10}),empty=display(undefined);
+  assert.equal(number(plain),'');assert.equal(number(empty),'');
+  assert.match(plain,/без номера/u);assert.match(empty,/не назначена/u);
+  assert.doesNotMatch(label(station,undefined,'Пункт',''),/<button/u);
+});
