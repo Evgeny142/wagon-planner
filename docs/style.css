@@ -403,3 +403,24 @@ dialog h2{font-size:18px}
 @media(max-width:1260px){.topbar:has(#fileBar #folderBar){gap:10px;flex-wrap:wrap}.topbar:has(#fileBar #folderBar) .local{display:none}}
 @media(max-width:860px){#fileBar:not(:empty){order:4;flex-basis:100%;justify-content:flex-start}.topbar{flex-wrap:wrap}#forget{margin-left:auto}}
 @media(max-width:490px){#folderBar{gap:5px}#folderBar button{padding:7px 8px;font-size:12px}.start{min-width:0}#folderMessage{flex-basis:100%}}
+
+/* PDF group index, inline in the destination cell */
+.group-dest{display:inline-flex;align-items:center;gap:6px;vertical-align:baseline;max-width:100%}
+.group-dest strong{min-width:0;overflow-wrap:anywhere}
+.group-number{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:38px;min-height:23px;padding:1px 6px;border-radius:5px;border:1px solid #c5d9ea;background:#f2f8fd;color:#155986;font-size:12px;line-height:1.2}
+.group-number:after{content:"";width:5px;height:5px;transform:rotate(45deg);border-right:1.5px solid;border-bottom:1.5px solid;margin-bottom:3px}
+.group-number.manual{color:#056761;background:#e1f6f1;border-color:#94cec1}
+.group-number:hover,.group-number[aria-expanded=true]{border-color:currentColor}
+#groupPicker{position:fixed;inset:auto;margin:0;width:max-content;min-width:min(242px,94vw);max-width:calc(100vw - 16px);border:1px solid #c5d6e3;border-radius:9px;padding:5px;box-shadow:0 6px 26px #0e26363b;overscroll-behavior:contain}
+#groupPicker::backdrop{background:transparent}
+#groupPicker button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px 8px 6px;border-radius:5px;font-size:13px;text-align:left}
+#groupPicker button span{white-space:normal;overflow-wrap:anywhere;min-width:0}
+#groupPicker button:before{content:"";width:14px;flex:none;text-align:center}
+#groupPicker button small{margin-left:auto;font-size:12px;font-weight:400;color:var(--muted)}
+#groupPicker button[aria-pressed=true]{background:#e2f5ef;color:#075e55}
+#groupPicker button[aria-pressed=true]:before{content:"✓"}
+#groupPicker button.restore-auto{margin-top:4px;padding-top:10px;color:var(--blue);border-top:1px solid var(--line);border-radius:0 0 5px 5px}
+#groupPicker button.restore-auto:before{content:"↻";font-size:16px;line-height:1}
+#groupPicker button:hover{background:#eaf3fa}
+#groupPicker button:focus-visible{outline-offset:-2px}
+@media(max-width:740px){.group-number{min-height:28px;min-width:42px}#groupPicker button{min-height:42px}}

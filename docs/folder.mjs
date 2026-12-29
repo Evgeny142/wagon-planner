@@ -1,4 +1,4 @@
-import {reportTime} from './timing.mjs?v=18';
+import {reportTime} from './timing.mjs?v=19';
 
 // Use the issue date, then the start of the dispatch period. A later
 // filesystem copy of yesterday's dispatch must not replace today's one.

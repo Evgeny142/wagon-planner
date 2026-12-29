@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Подбор вагонов</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="./style.css?v=18">
+<link rel="stylesheet" href="./style.css?v=19">
 <script src="./vendor/sax.js" defer></script>
-<script type="module" src="./app.js?v=18"></script>
+<script type="module" src="./app.js?v=19"></script>
 </head>
 <body>
 <header class="topbar">
   <div class="brand"><div class="mark" aria-hidden="true"><i></i></div><h1>Подбор вагонов</h1></div>
   <div id="fileBar"></div>
   <button type="button" class="subtle" id="forget" title="Очистить данные этой вкладки" hidden>Очистить данные</button>
-  <span class="local"><i></i>Обработка в браузере · v18</span>
+  <span class="local"><i></i>Обработка в браузере · v19</span>
 </header>
 <main>
 <div id="alert" role="status" aria-live="polite" hidden></div>
@@ -116,6 +116,7 @@
   </aside>
   </div>
 </section>
+<dialog id="groupPicker" aria-label="Группа из отчёта"></dialog>
 <dialog id="folderDialog" aria-labelledby="folderHeading">
   <header><h2 id="folderHeading">Рабочая папка</h2><button class="close" type="button" id="closeFolder" aria-label="Закрыть">×</button></header>
   <div class="folder-body">

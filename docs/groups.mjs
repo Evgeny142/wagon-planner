@@ -1,6 +1,6 @@
-import {pairGroups} from './allocation.mjs?v=18';
-import {category} from './limits.mjs?v=18';
-import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=18';
+import {pairGroups} from './allocation.mjs?v=19';
+import {category} from './limits.mjs?v=19';
+import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=19';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);
@@ -250,7 +250,12 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
     }
     const estimated=!!c.chosen&&!c.manual&&c.plausible.filter(o=>!removed.has(o.id)&&
       eligible(o,c)===c.ws.length&&c.ws.length<=o.quantity&&allowedComposition(o,c.ws)).length>1;
-    const record={id:c.id,direction:c.ws[0].direction,fraction:c.ws[0].cargo,count:c.ws.length,
+    // Check an empty target, independently of automatic or manual reservations.
+    // Exchanges never split a group or create an over-plan assignment.
+    const wholeTargets=c.chosen&&c.chosen!=='__ignore__'?c.plausible.filter(o=>
+      !removed.has(o.id)&&!initialIssues.has(o.id)&&c.ws.length<=o.quantity&&
+      eligible(o,c)===c.ws.length&&allowedComposition(o,c.ws,true)).map(o=>o.id):[];
+    const record={wholeTargets,id:c.id,direction:c.ws[0].direction,fraction:c.ws[0].cargo,count:c.ws.length,
       owners:[...new Set(c.ws.map(w=>w.owner))].sort(),options,chosen:c.chosen,manual:c.manual,estimated,reason:c.reason,
       choice:c.chosen&&c.chosen!=='__ignore__'?byId.get(c.chosen)?.id:''};
     (c.chosen?resolved:reviews).push(record);

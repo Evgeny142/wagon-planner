@@ -1,13 +1,15 @@
 import * as pdf from './vendor/pdf.mjs';
-import {ownerKey,outstayAllowed} from './importers.mjs?v=18';
-import {reportGroupMembers,priorGroups,formatGroupDirection,matchedDestination} from './groups.mjs?v=18';
-import {reportTime,freshness} from './timing.mjs?v=18';
-import {folderController} from './folders.mjs?v=18';
-import {documentReader} from './documents.mjs?v=18';
-import {calculateSnapshot} from './calculation.mjs?v=18';
-import {calculator} from './background.mjs?v=18';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=18';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=18',import.meta.url),{type:'module'}));
+import {ownerKey,outstayAllowed} from './importers.mjs?v=19';
+import {reportGroupMembers,formatGroupDirection,matchedDestination} from './groups.mjs?v=19';
+import {exchangeMenus,changeGroup,carryAssignments} from './exchanges.mjs?v=19';
+import {groupPicker} from './picker.mjs?v=19';
+import {reportTime,freshness} from './timing.mjs?v=19';
+import {folderController} from './folders.mjs?v=19';
+import {documentReader} from './documents.mjs?v=19';
+import {calculateSnapshot} from './calculation.mjs?v=19';
+import {calculator} from './background.mjs?v=19';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=19';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=19',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -18,6 +20,7 @@ let planStarted=false,loading=false,restoring=null,calculating=false,lastGood=nu
 let stored=true,oldReport=false,restored=false;
 let openDetails=new Set(),openPaths=new Map();
 let files={orders:'',wagons:''};
+let origins={},menus=new Map();
 const completionKey='wagon-planner:completed:v1';
 const activeOrders=()=>dispatch?.orders.filter(o=>!completed.has(o.id))||[];
 
@@ -62,7 +65,7 @@ async function importFile(kind,file,parsed=null) {
       confirmedCounts={};restoring=null;restored=false;
       planStarted=false;
       result=null;
-      page='orders';paneOpen=false;ownerDrafts.clear();$('tableWrap').scrollTop=0;selected.clear(); mappings={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
+      page='orders';paneOpen=false;ownerDrafts.clear();$('tableWrap').scrollTop=0;selected.clear(); mappings={};origins={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
     } else {
       const before=reportTime(dispatch,report),after=reportTime(dispatch,data);
       const older=before!=null&&after!=null&&after<before;
@@ -74,10 +77,7 @@ async function importFile(kind,file,parsed=null) {
       if(report){
         const members=reportGroupMembers(data);
         const oldMembers=previous?.members||reportGroupMembers(report);
-        const carried={};
-        for(const [id,old] of priorGroups(oldMembers,members))
-          if(Object.hasOwn(mappings,old))carried[id]=mappings[old];
-        mappings=carried;
+        ({mappings,origins}=carryAssignments(oldMembers,members,mappings,origins));
       }
       report=data;
       if(readyDispatch&&dispatch===readyDispatch&&!selected.size)planStarted=true;
@@ -284,7 +284,17 @@ function pickCount(r,checked){
   if(checked)return '<b>'+r.proposed+'</b>';
   return r.proposed?'<span class="estimate" title="Прогноз до выбора наряда">до '+r.proposed+'</span>':'0';
 }
+const picker=groupPicker($('groupPicker'),esc,async(id,group)=>{
+  if(loading||calculating||!menus.has(id))return;
+  const edit=changeGroup(menus.get(id),id,group,result,mappings,origins);
+  if(!edit)return;
+  ({mappings,origins}=edit);
+  result={...result,matches:edit.matches};
+  await recalc();
+  rowFor(id)?.querySelector('.group-number')?.focus({preventScroll:true});
+});
 function render(){
+  picker.close();
   const calculated=planStarted&&!!result;
   const scroll=$('tableWrap'),offset=scroll.scrollTop,left=scroll.scrollLeft;
   const focus=document.activeElement,wasFocused=focus?.matches('#orderRows input[type=checkbox]')?focus.dataset.id:null;
@@ -310,6 +320,7 @@ function render(){
   const orders=activeOrders();
   $('ordersCount').textContent=orders.length;
   const byId=new Map((result?.rows||[]).map(r=>[r.id,r]));
+  menus=exchangeMenus(orders,result);
   const visible=orders.filter(o=>orderFilter==='all'||(orderFilter==='selected'?selected.has(o.id):byId.get(o.id)?.state===orderFilter));
   const empty=!orders.length?'Все наряды убраны. Восстановить их можно в разделе «Выполненные».':
     orderFilter==='selected'?'Нет выбранных нарядов. Откройте «Все» и отметьте нужные строки.':'По этому фильтру нарядов нет.';
@@ -326,7 +337,7 @@ function render(){
     return '<tr class="order '+(r?.state||'')+(checked?' selected':'')+'" data-id="'+id+'">'+
       '<td class="check"><input aria-label="Выбрать '+label+'" type="checkbox" data-id="'+id+'" '+(checked?'checked':'')+'></td>'+
       '<td><div class="pair"><span>'+esc(o.request||'Без номера')+'</span><span class="minor" title="'+esc(orderLabel(o))+'">'+esc(orderLabel(o))+'</span></div></td>'+
-      '<td><div class="pair"><strong title="'+esc(dest)+'">'+esc(dest)+'</strong>'+(badges||'<span class="minor" title="'+esc(sub)+'">'+esc(sub)+'</span>')+'</div></td>'+
+      '<td><div class="pair">'+picker.label(o,menus.get(o.id),dest,orderRef(o))+(badges||'<span class="minor" title="'+esc(sub)+'">'+esc(sub)+'</span>')+'</div></td>'+
       '<td>'+esc(o.fraction)+'</td><td>'+ownerCell(o)+'</td>'+
       '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+surplus+(r?'':fold)+'</td>'+
       (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'?'—':r.available)+'</td>'+
@@ -387,7 +398,7 @@ function detail(o,r,checked){
   const universalText=u?'Универсальные ФГК · лимит '+(u.limit??'по наряду')+' · назначено '+u.occupied+' · доступно по лимиту для наряда '+u.remaining:'';
   const capText=r.ownerCaps?.length&&r.state!=='complete'?(checked?'Подбор':'Прогноз')+' / лимит   '+r.ownerCaps.map(x=>x.label+' '+x.picked+'/'+x.limit).join(' · '):'';
   if(result.resolved.some(g=>g.estimated&&g.chosen===o.id))
-    meta.push('Группа распределена расчётно. Изменить можно в разделе «Сверка» → «Сопоставленные группы».');
+    meta.push(menus.has(o.id)?'Группа подобрана автоматически. Для замены нажмите на номер рядом со станцией.':'Группа распределена расчётно. Изменить можно в разделе «Сверка» → «Сопоставленные группы».');
   const checks='<p class="conditions">'+meta.map(esc).join(' · ')+'</p>'+
     [capText,quotaText,universalText].filter(Boolean).map(x=>'<p class="limit">'+esc(x)+'</p>').join('')+
     (notices.length?'<div class="warnings">'+notices.map(i=>'<span>'+esc(i)+'</span>').join('')+
@@ -483,6 +494,12 @@ $('reportInput').addEventListener('change',e=>importFile('wagons',e.target.files
 $('orderRows').addEventListener('change',e=>{if(e.target.matches('input[type=checkbox]'))toggle(e.target.dataset.id,e.target.checked);});
 $('orderRows').addEventListener('input',e=>{if(e.target.matches('.ownerInput'))ownerDrafts.set(e.target.dataset.id,e.target.value);});
 $('orderRows').addEventListener('click',e=>{
+  const number=e.target.closest('.group-number');
+  if(number){
+    const id=number.closest('tr.order').dataset.id;
+    if(!loading&&!calculating&&menus.has(id))picker.open(number,id,menus.get(id));
+    return;
+  }
   const fold=e.target.closest('.fold');
   if(fold){
     const id=fold.dataset.id;
@@ -526,6 +543,7 @@ $('reviewArea').addEventListener('change',e=>{
     if(!choice.completed&&choice.eligible<g.count&&!window.confirm('Подходят только '+choice.eligible+' из '+g.count+' вагонов группы. Остальные не будут зачтены. Сопоставить?')){renderReviews();return;}
     mappings[id]=order;
   }
+  delete origins[id];
   // Release only competing automatic choices for this correction. Other
   // destinations and explicit assignments retain their previous decisions.
   const ids=new Set(g.options.flatMap(x=>x.ids));
@@ -565,7 +583,7 @@ $('orderRows').addEventListener('submit',e=>{
 function snapshot(){
   return {dispatch,report,files:{...files},dispatchFingerprint,planStarted,page,orderFilter,paneOpen,oldReport,
     selected:[...selected],completed:[...completed],holds:[...holds],openDetails:[...openDetails],openPaths:[...openPaths],
-    mappings:{...mappings},reviewed:{...reviewed},history:restoring||historyOf(result)};
+    mappings:{...mappings},origins:{...origins},reviewed:{...reviewed},history:restoring||historyOf(result)};
 }
 function saveSession(){
   if(!dispatch||calculating)return;
@@ -578,7 +596,7 @@ function restoreSnapshot(s,plan,fromStorage){
   files={...s.files};paneOpen=!!s.paneOpen;result=plan;
   selected=new Set(s.selected);completed=new Set(s.completed);holds=new Set(s.holds);
   openDetails=new Set(s.openDetails);openPaths=new Map(s.openPaths);
-  mappings={...s.mappings};reviewed={...s.reviewed};restoring=plan?null:s.history;restored=fromStorage;
+  mappings={...s.mappings};origins={...s.origins};reviewed={...s.reviewed};restoring=plan?null:s.history;restored=fromStorage;
   $('ordersFile').textContent=files.orders;$('reportFile').textContent=files.wagons;
   syncFiles();
 }

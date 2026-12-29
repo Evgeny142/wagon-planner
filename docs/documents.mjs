@@ -1,4 +1,4 @@
-import {readOrders,readWagons} from './importers.mjs?v=18';
+import {readOrders,readWagons} from './importers.mjs?v=19';
 // Completed positions remain tied to the exact dispatch file.
 async function fileFingerprint(buffer) {
   try {return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),b=>b.toString(16).padStart(2,'0')).join('');}
