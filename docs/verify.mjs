@@ -1,4 +1,4 @@
-import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,quotaStation,innovativeOwner,onlyUniversal,fgk} from './rules.mjs?v=21';
+import {key,ownerKey,quotaKey,awaitingTransfer,directionKey,fractionKey,quotaStation,innovativeOwner,onlyUniversal,fgk} from './rules.mjs?v=22';
 
 // Read the final numbers back from the source report, independently of the
 // optimizer's graph, its candidate arrays and the displayed availability.
@@ -44,9 +44,9 @@ export function verifyPlan({orders,report,rows,selected,assigned,stations,outsta
         !w.path||key(w.path).includes('тим')||!(cargo==='порож'||outstay&&cargo==='отстой'))
         fail('Неподходящий вагон '+w.number);
       if(item.path!==w.path||item.station!==w.station||item.owner!==w.owner)fail('Расхождение данных вагона '+w.number);
-      const n=(counts.get(owner)||0)+1;
-      counts.set(owner,n);
-      if(o.pickCaps&&n>(o.pickCaps.get(owner)??0))fail('Превышен лимит собственника.');
+      const quota=quotaKey(o,owner),n=(counts.get(quota)||0)+1;
+      counts.set(quota,n);
+      if(o.pickCaps&&n>(o.pickCaps.get(quota)??0))fail('Превышен лимит собственника.');
       if(owner!==fgk)continue;
       const d=quotaStation(o.destination),type=innovativeOwner(w.owner)?'innov':'universal';
       if(type==='innov'&&onlyUniversal(o.note))fail('Для наряда запрещены инновационные вагоны.');

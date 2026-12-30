@@ -1,10 +1,10 @@
-import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=21';
-import {orderTiming,reportDay,dateStatus,pickPriority,strictDistance} from './timing.mjs?v=21';
-import {matchGroups} from './groups.mjs?v=21';
-import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=21';
-import {older,optimal} from './allocation.mjs?v=21';
-import {verifyPlan} from './verify.mjs?v=21';
-export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=21';
+import {key,ownerKey,quotaKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=22';
+import {orderTiming,reportDay,dateStatus,pickPriority,strictDistance} from './timing.mjs?v=22';
+import {matchGroups} from './groups.mjs?v=22';
+import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=22';
+import {older,optimal} from './allocation.mjs?v=22';
+import {verifyPlan} from './verify.mjs?v=22';
+export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=22';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={},confirmedCounts={}){
@@ -12,6 +12,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
   const orders=[],issues=new Map(),notices=new Map(),fold=new Set(holds),selectedSet=new Set(selected),removed=new Set(completed);
   for(const raw of dispatch.orders){
     const o={...raw,reviewedOwners:Object.hasOwn(reviewed,raw.id),ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean)),ownerLimits:ownerLimits(raw.owners_raw,raw.quantity)};
+    if(o.ownerLimits?.automatic)o.complex=false;
     o.timing=raw.timing??orderTiming(raw);
     o.dateStatus=dateStatus(o.timing,day);
     o.priority=pickPriority(o);
@@ -19,7 +20,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     if(o.ownerLimits?.mode==='unresolved'){
       push(issues,o.id,'Не удалось однозначно прочитать количества по собственникам. Проверьте исходную разнарядку.');o.pickCaps=new Map();
     }else if(o.ownerLimits){
-      const keys=new Set(o.ownerLimits.entries.map(e=>e.key));
+      const keys=new Set(o.ownerLimits.labels?.map(ownerKey)??o.ownerLimits.entries.map(e=>e.key));
       if(keys.size!==o.ownerKeys.size||[...keys].some(k=>!o.ownerKeys.has(k))){
         push(issues,o.id,'Сверенные собственники не совпадают с количествами в разнарядке.');o.invalidOwnerReview=true;
       }
@@ -99,7 +100,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     const proposed=selected?get(allocation,id):!problem.length?pool.slice(0,remaining.get(id)):[];
     const possible=actual+proposed.length;
     const innovation=info.innov?{...info.innov,onlyUniversal:onlyUniversal(o.note)}:null;
-    const ownerCaps=o.ownerLimits?.entries?.map(e=>({label:e.label,limit:ownerCap(o,e.key),picked:proposed.filter(w=>ownerKey(w.owner)===e.key).length}))??null;
+    const ownerCaps=o.ownerLimits?.entries?.map(e=>({label:e.label,limit:ownerCap(o,e.key),picked:proposed.filter(w=>quotaKey(o,ownerKey(w.owner))===e.key).length}))??null;
     return {id,dateStatus:o.dateStatus,assigned:actual,surplus,available:pool.length,proposed:proposed.length,innovation,universal:info.universal??null,extraReview:o.extraReview,ownerCaps,current_pct:Math.min(100,Math.round(1000*actual/o.quantity)/10),
       possible_pct:problem.length?null:Math.min(100,Math.round(1000*possible/o.quantity)/10),deficit:problem.length?null:Math.max(0,o.quantity-possible),
       state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',

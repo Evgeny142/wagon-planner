@@ -257,7 +257,7 @@ test('confirmed composite dispatch counts all 68 equipped wagons including alter
 
 const composite=(id,quantity,raw,dest='Пункт А',fraction='5-20')=>{
   const parsed=ownerLimits(raw,quantity),parts=ownerParts(raw);
-  return {...order(id,quantity,parsed?.entries?.map(e=>e.label)??parts.owners,dest,fraction),complex:true,owners_raw:raw};
+  return {...order(id,quantity,parsed?.labels??parsed?.entries?.map(e=>e.label)??parts.owners,dest,fraction),complex:true,owners_raw:raw};
 };
 const confirmed=os=>Object.fromEntries(os.map(o=>[o.id,o.owners]));
 const countByOwner=ws=>Object.fromEntries([...new Set(ws.map(w=>ownerKey(w.owner)))].map(k=>[k,ws.filter(w=>ownerKey(w.owner)===k).length]));
@@ -647,4 +647,56 @@ test('local FGK restrictions send an innovative group to its permitted row',()=>
   const p=plan(os,ws,[],{notes:['Пункт А не более 1 инновационных']});
   assert.equal(p.matches[groupId(ws[0])],'f');
   assert.equal(p.matches[groupId(ws[1])],'u');
+});
+
+test('mixed quantities reserve missing fixed stock even when unrestricted stock is plentiful',()=>{
+  const o=composite('a',10,'3 А + 2 Б + В');
+  const ws=['А','А','Б','Б','Б','В','В','В','В','В','В','В'].map((k,i)=>wagon(i+1,k,i+1));
+  const forecast=plan([o],ws,[]).rows[0],r=plan([o],ws,['a']).rows[0];
+  assert.deepEqual([r.available,r.proposed,r.deficit,r.possible_pct],[9,9,1,90]);
+  assert.deepEqual(countByOwner(r.wagons),{'а':2,'б':2,'в':5});
+  assert.deepEqual(forecast.forecast,r.wagons.map(w=>w.number));
+  assert.deepEqual(r.ownerCaps.map(x=>[x.picked,x.limit]),[[2,3],[2,2],[5,5]]);
+  assert.equal(plan([o],ws.concat(wagon(15,'А',1)),['a']).rows[0].state,'possible');
+});
+test('several unnumbered owners share the remainder in dwell order, including after PDF refresh',()=>{
+  const o=composite('a',5,'Б + 2 А + В');
+  const free=[wagon(1,'В',12),wagon(2,'Б',8),wagon(3,'Б',20),wagon(4,'В',11),wagon(5,'А',4)];
+  const p=plan([o],free,['a']);
+  assert.deepEqual(p.rows[0].wagons.map(w=>w.hours),[20,12,11,4]);
+  const assigned=[wagon(6,'Б',20,'Пункт А','Щ5/20'),wagon(7,'А',3,'Пункт А','Щ5/20')];
+  const r=plan([o],assigned.concat(free),['a'],{previous:p}).rows[0];
+  assert.equal(r.assigned,2);
+  assert.deepEqual(r.wagons.map(w=>w.hours),[20,12,4]);
+  assert.deepEqual(r.ownerCaps.map(x=>x.limit),[1,2]);
+  assert.equal(plan([o],free.filter(w=>w.owner!=='Б').concat(wagon(8,'В',5)),['a']).rows[0].proposed,4);
+});
+test('shared remainder holds across joint picks and station limits',()=>{
+  const a=composite('a',4,'2 А + Б + ФГК аг','Тобольск'),b=order('b',1,['Б'],'Пункт Б');
+  const ws=[wagon(1,'А',2),wagon(2,'Б',60),wagon(3,'Б',50),wagon(4,innov,90),wagon(5,innov,80),wagon(6,fgk,70)];
+  const rows=plan([a,b],ws,['a','b'],{notes:[quota('Тобольск',1)]}).rows;
+  assert.deepEqual(rows.map(r=>r.proposed),[3,1]);
+  assert.deepEqual(rows[0].wagons.map(w=>w.hours),[90,70,2]);
+  assert.equal(new Set(rows.flatMap(r=>r.wagons.map(w=>w.number))).size,4);
+});
+test('mixed additional quotas account only for real additions across reports',()=>{
+  const a=composite('a',5,'2 оборудовано + 3: 1 А + Б + В');
+  const assigned=[wagon(1,'Д',3,'Пункт А','Щ5/20'),wagon(2,'Д',3,'Пункт А','Щ5/20')];
+  const free=[wagon(3,'Б',2),wagon(4,'В',4),wagon(5,'В',9)];
+  const reviewed=confirmed([a]);
+  // None of the initial owners match the additional list. Identify this group first.
+  assert.equal(plan([a],assigned.concat(free),['a'],{reviewed}).rows[0].state,'review');
+  const mappings={[groupId(assigned[0])]:'a'};
+  const p=plan([a],assigned.concat(free),['a'],{reviewed,mappings});
+  assert.equal(p.rows[0].proposed,2);
+  const next=plan([a],assigned.concat(wagon(6,'Б',4,'Пункт А','Щ5/20'),free),['a'],{reviewed,previous:p});
+  assert.deepEqual(next.progress.a.used,[0,1]);
+  assert.deepEqual(next.rows[0].wagons.map(w=>w.hours),[9]);
+  assert.equal(next.rows[0].deficit,1);
+});
+test('reject contradictory aliases, impossible sums and ambiguous instructions, preserve zero',()=>{
+  for(const raw of ['2 МОДУМ + Модум-Транс','Б + 2 Б','4 А + Б','2 А + 1','2 А + до 1 Б','2 А + по согласованию','2 А + '])
+    assert.equal(ownerLimits(raw,3).mode,'unresolved',raw);
+  const o=composite('a',2,'0 А + Б + В');
+  assert.deepEqual(plan([o],[wagon(1,'А',100),wagon(2,'Б',2),wagon(3,'В',4)],['a']).rows[0].wagons.map(w=>w.hours),[4,2]);
 });

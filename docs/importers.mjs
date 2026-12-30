@@ -1,7 +1,7 @@
-import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=21';
-import {orderTiming,parseStamp} from './timing.mjs?v=21';
-export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=21';
-export {orderTiming} from './timing.mjs?v=21';
+import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=22';
+import {orderTiming,parseStamp} from './timing.mjs?v=22';
+export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=22';
+export {orderTiming} from './timing.mjs?v=22';
 const MAX=30*1024*1024, TOTAL=100*1024*1024;
 function bytes(data){const b=new Uint8Array(data);if(!b.length||b.length>MAX)throw Error('Файл пуст или больше 30 МБ.');return b;}
 function xml(data,saxLib){
@@ -138,7 +138,8 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
       const qty=Number(q);if(!/^\d+(?:\.0+)?$/u.test(q)||!Number.isSafeInteger(qty)||qty<1||qty>10000)throw Error('Неверное количество: строка '+rowno);
       const row=Object.fromEntries(Object.keys(columns).filter(k=>!['request','quantity'].includes(k)).map(k=>[k,get(k)]));
       const parsed=ownerParts(row.owners_raw),limits=ownerLimits(row.owners_raw,qty);
-      const owners=limits?.entries?limits.entries.map(e=>e.label):parsed.owners,complex=parsed.complex;
+      const owners=limits?.labels??limits?.entries?.map(e=>e.label)??parsed.owners;
+      const complex=parsed.complex&&!limits?.automatic;
       if(!row.destination||!row.fraction||!owners.length||!row.kind)throw Error('Неполные данные наряда: строка '+rowno);
       orders.push({...row,id:sheet+':'+rowno,request:req.replace(/\.0$/u,''),quantity:qty,owners,complex,section,timing:orderTiming(row)});
     }else{

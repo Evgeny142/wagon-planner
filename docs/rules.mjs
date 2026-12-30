@@ -46,23 +46,41 @@ export function ownerLimits(value,quantity){
     if(Number(header[1])!==expected)return invalid;
     parts[0]=parts[0].slice(header[0].length);
   }
-  const limits=new Map();
+  const limits=new Map(),flexible=new Map();
   for(const part of parts){
     const m=part.match(/^(\d+)\s*(?:ваг\.\s*|ваг(?:онов|она|он)?\s+)?(.+)$/iu);
-    if(!m||/\([^)]*\d[^)]*\)/u.test(m[2]))return invalid;
-    const count=Number(m[1]),label=clean(m[2].replace(/\s*\([^)]*\)\s*$/u,''));
+    const name=m?m[2]:part;
+    if(/\([^)]*\d[^)]*\)/u.test(name))return invalid;
+    const count=m?Number(m[1]):0,label=clean(name.replace(/\s*\([^)]*\)\s*$/u,''));
     // Do not guess whether extra text or numbers are a quota expression.
     if(!Number.isSafeInteger(count)||count<0||count>quantity||!label||/\d|[:()=<>/]|оборудован|нагружен|не более|только/iu.test(label))return invalid;
     const k=ownerKey(label);
-    if(!k)return invalid;
+    if(!k||!/[\p{L}]/u.test(label))return invalid;
+    if(!m){
+      if(limits.has(k)||!/^['"«„\p{L}]/u.test(label)||/^(?:до|от|по|не|не менее|остаток|кроме|вместо|или|свыше)(?:\s|$)/iu.test(label))return invalid;
+      if(!flexible.has(k))flexible.set(k,label);
+      continue;
+    }
+    if(flexible.has(k))return invalid;
     const prev=limits.get(k);
     limits.set(k,{key:k,label:prev?.label??label,count:(prev?.count??0)+count});
   }
   const entries=[...limits.values()];
-  if(entries.reduce((n,x)=>n+x.count,0)!==expected)return invalid;
+  const rest=expected-entries.reduce((n,x)=>n+x.count,0);
+  if(rest<0)return invalid;
+  if(flexible.size){
+    // One shared balance. No flexible owner can consume a mandatory place.
+    const labels=[...flexible.values()];
+    entries.push({key:'',label:'Остаток ('+labels.join(', ')+')',count:rest});
+    const automatic=mode==='total'&&!/[()]|подход|согласован/iu.test(raw);
+    return {mode,prepared,entries,flexKeys:[...flexible.keys()],labels:[...limits.values()].map(e=>e.label).concat(labels),automatic};
+  }
+  if(rest!==0)return invalid;
   return {mode,prepared,entries};
 }
 export const compatible=(o,w)=>key(o.kind)===key(w.kind)&&o.ownerKeys.has(ownerKey(w.owner));
 export const fgk='фгкаг';
 export const quotaStation=v=>directionKey(v).replace(/(?<![\p{L}\p{N}])сугрут(?![\p{L}\p{N}])/gu,'сургут');
-export const ownerCap=(o,k)=>o.pickCaps?o.pickCaps.get(k)??0:Infinity;
+// Empty keys cannot be owners. Reserve one for the shared remainder.
+export const quotaKey=(o,k)=>o.ownerLimits?.flexKeys?.includes(k)?'':k;
+export const ownerCap=(o,k)=>o.pickCaps?o.pickCaps.get(quotaKey(o,k))??0:Infinity;

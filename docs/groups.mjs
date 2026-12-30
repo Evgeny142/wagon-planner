@@ -1,6 +1,6 @@
-import {pairGroups} from './allocation.mjs?v=21';
-import {category} from './limits.mjs?v=21';
-import {key,ownerKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=21';
+import {pairGroups} from './allocation.mjs?v=22';
+import {category} from './limits.mjs?v=22';
+import {key,ownerKey,quotaKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=22';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);
@@ -91,7 +91,7 @@ function allowedComposition(o,ws,manual=false){
   for(const w of ws){
     const type=category(w.owner);
     if(type&&--limits[type]<0)return false;
-    const k=ownerKey(w.owner);
+    const k=quotaKey(o,ownerKey(w.owner));
     counts.set(k,(counts.get(k)||0)+1);
   }
   if(ws.length>o.quantity&&o.ownerLimits?.entries)

@@ -1,5 +1,5 @@
-import {key,ownerKey,ownerCap} from './rules.mjs?v=21';
-import {category,allowance,capped} from './limits.mjs?v=21';
+import {key,ownerKey,quotaKey,ownerCap} from './rules.mjs?v=22';
+import {category,allowance,capped} from './limits.mjs?v=22';
 export const older=(a,b)=>b.hours-a.hours||a.number.localeCompare(b.number);
 function graph(n){return Array.from({length:n},()=>[]);}
 function edge(g,u,v,cap,cost=0){const e={to:v,rev:g[v].length,cap,cost,original:cap};g[u].push(e);g[v].push({to:u,rev:g[u].length-1,cap:0,cost:-cost,original:0});return e;}
@@ -42,10 +42,11 @@ function network(orders,pools,demand,prices){
       if(kind!==o.kindKey||!o.ownerKeys.has(owner)||!ownerCap(o,owner))continue;
       const limit=type?allowance(o,type):Infinity;
       if(!limit)continue;
-      if(!byOwner.has(owner)){
+      const quota=quotaKey(o,owner);
+      if(!byOwner.has(quota)){
         const n=node();
         edge(g,n,target,Math.min(ownerCap(o,owner),demand.get(o.id)));
-        byOwner.set(owner,n);
+        byOwner.set(quota,n);
       }
       if(!pool.node)pool.node=node();
       let from=pool.node;
@@ -60,7 +61,7 @@ function network(orders,pools,demand,prices){
         if(gate.kind!==kind)throw Error('Для одного лимита ФГК по станции выберите наряды одного рода вагонов.');
         from=gate.n;
       }
-      const e=edge(g,from,byOwner.get(owner),Math.min(limit,demand.get(o.id)));
+      const e=edge(g,from,byOwner.get(quota),Math.min(limit,demand.get(o.id)));
       links.push({pool,o,e});
     }
   }
@@ -94,7 +95,7 @@ function completeSubset(orders,locked,pools,need,candidates){
   // Equal demands with the same constraints are interchangeable for
   // feasibility. Keep the first subset in the original deterministic order.
   const signature=options.map(o=>JSON.stringify([need.get(o.id),o.kindKey,
-    [...o.ownerKeys].sort().map(k=>[k,ownerCap(o,k)]),
+    [...o.ownerKeys].sort().map(k=>[k,quotaKey(o,k),ownerCap(o,k)]),
     o.station?[o.destKey,allowance(o,'universal'),allowance(o,'innov')]:null]));
   const excluded=new Set();
   let best=[];

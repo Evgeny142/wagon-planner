@@ -1,4 +1,4 @@
-import {key,ownerKey,awaitingTransfer,fgk,innovativeOwner,onlyUniversal,quotaStation,compatible,ownerCap} from './rules.mjs?v=21';
+import {key,ownerKey,quotaKey,awaitingTransfer,fgk,innovativeOwner,onlyUniversal,quotaStation,compatible,ownerCap} from './rules.mjs?v=22';
 
 const escapeRE=s=>s.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&');
 export function category(owner){
@@ -63,7 +63,7 @@ export function canPick(o,w){
 export function capped(o,ws,limits){
   const out=[],used=new Map(),left={...limits};
   for(const w of ws){
-    const k=ownerKey(w.owner),n=used.get(k)??0,type=category(w.owner);
+    const k=quotaKey(o,ownerKey(w.owner)),n=used.get(k)??0,type=category(w.owner);
     if(n>=ownerCap(o,k)||type&&left[type]<=0)continue;
     if(type)left[type]--;
     used.set(k,n+1);
@@ -78,7 +78,7 @@ export function ownerProgress(o,assigned,prior,manual){
   const {entries,prepared,mode}=o.ownerLimits;
   const counts=new Map(),numbers={};
   for(const w of assigned){
-    const k=ownerKey(w.owner);
+    const k=quotaKey(o,ownerKey(w.owner));
     counts.set(k,(counts.get(k)??0)+1);
     numbers[w.number]=k;
   }
@@ -97,7 +97,7 @@ export function ownerProgress(o,assigned,prior,manual){
   else if(!required)used=entries.map(()=>0);
   else if(prior?.numbers&&prior.used?.length===entries.length&&Object.entries(prior.numbers).every(([num,k])=>numbers[num]===k)){
     const added=assigned.filter(w=>!Object.hasOwn(prior.numbers,w.number));
-    used=entries.map((e,i)=>prior.used[i]+added.filter(w=>ownerKey(w.owner)===e.key).length);
+    used=entries.map((e,i)=>prior.used[i]+added.filter(w=>quotaKey(o,ownerKey(w.owner))===e.key).length);
   }else{
     // Do not infer the original composition. Use counts only if there is
     // exactly one possible distribution of the extra vehicles.
