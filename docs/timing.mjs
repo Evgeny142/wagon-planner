@@ -1,4 +1,4 @@
-import {key} from './rules.mjs?v=22';
+import {key} from './rules.mjs?v=23';
 // Queue and strict window are independent, even when both occur in one note.
 export function orderTiming(o){
   const note=key(o.note).replace(/№/gu,'#').normalize('NFKC').toLowerCase();
@@ -99,4 +99,15 @@ export function freshness(dispatch,report){
   if(dates.length&&(time<Math.min(...dates)||time>=Math.max(...dates)+86400000))
     return 'Дата PDF вне периода разнарядки. Проверьте актуальность файлов.';
   return '';
+}
+
+// Dates rank compatible PDF groups only. A past loading date never closes an order.
+export function groupStart(o,day){
+  if(day==null)return Infinity;
+  const strict=strictRange(o.timing,day);
+  if(strict)return strict.start;
+  const dates=[...key(o.load_date).matchAll(/(?<![\d./])(?:(\d{1,2})(?:[./](\d{1,2})(?:[./](\d{4}))?)?\s*[-–—]\s*)?(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?(?!\d|[./]\d)/gu)];
+  if(dates.length!==1)return Infinity;
+  const window=dates[0].slice(1).map(n=>n==null?null:Number(n));
+  return strictRange({window},day)?.start??Infinity;
 }

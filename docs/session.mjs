@@ -22,6 +22,6 @@ export function readWork(){
 }
 export function historyOf(plan){
   if(!plan)return {};
-  const {members,matches,pendingGroups,progress}=plan;
-  return {members,matches,pendingGroups,progress};
+  const {members,matches,pendingGroups,progress,retired}=plan;
+  return {members,matches,pendingGroups,progress,retired};
 }

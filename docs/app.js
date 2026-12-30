@@ -1,15 +1,16 @@
 import * as pdf from './vendor/pdf.mjs';
-import {ownerKey,outstayAllowed} from './importers.mjs?v=22';
-import {reportGroupMembers,formatGroupDirection,matchedDestination} from './groups.mjs?v=22';
-import {exchangeMenus,changeGroup,carryAssignments} from './exchanges.mjs?v=22';
-import {groupPicker} from './picker.mjs?v=22';
-import {reportTime,freshness} from './timing.mjs?v=22';
-import {folderController} from './folders.mjs?v=22';
-import {documentReader} from './documents.mjs?v=22';
-import {calculateSnapshot} from './calculation.mjs?v=22';
-import {calculator} from './background.mjs?v=22';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=22';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=22',import.meta.url),{type:'module'}));
+import {needsApproval,approvalOptions,nextDispatch} from './continuity.mjs?v=23';
+import {ownerKey,outstayAllowed} from './importers.mjs?v=23';
+import {reportGroupMembers,formatGroupDirection,matchedDestination} from './groups.mjs?v=23';
+import {exchangeMenus,changeGroup,carryAssignments} from './exchanges.mjs?v=23';
+import {groupPicker} from './picker.mjs?v=23';
+import {reportTime,freshness} from './timing.mjs?v=23';
+import {folderController} from './folders.mjs?v=23';
+import {documentReader} from './documents.mjs?v=23';
+import {calculateSnapshot} from './calculation.mjs?v=23';
+import {calculator} from './background.mjs?v=23';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=23';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=23',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -58,14 +59,15 @@ async function importFile(kind,file,parsed=null) {
     const {data,fingerprint}=parsed||await readDocument(kind,file,(n,total)=>notify('Читаю PDF: страница '+n+' из '+total+'…'));
     const previous=kind==='wagons'?result:null;
     if (kind==='orders') {
+      const carry=nextDispatch(dispatch,data,reviewed,restoring||historyOf(result),!!fingerprint&&fingerprint===dispatchFingerprint);
       files.orderModified=file.lastModified??file.modified;
       completed=loadCompleted(data,fingerprint);
       dispatchFingerprint=fingerprint;
       dispatch=data;
-      confirmedCounts={};restoring=null;restored=false;
+      confirmedCounts={};restoring=carry.history;restored=false;
       planStarted=false;
       result=null;
-      page='orders';paneOpen=false;ownerDrafts.clear();window.scrollTo(0,0);selected.clear(); mappings={};origins={}; reviewed={}; holds.clear();openDetails.clear();openPaths.clear();
+      page='orders';paneOpen=false;ownerDrafts.clear();window.scrollTo(0,0);selected.clear(); mappings={};origins={}; reviewed=carry.approved; holds.clear();openDetails.clear();openPaths.clear();
     } else {
       const before=reportTime(dispatch,report),after=reportTime(dispatch,data);
       const older=before!=null&&after!=null&&after<before;
@@ -268,12 +270,16 @@ function renderCompleted(){
   $('completedRows').innerHTML=orders.map(o=>'<div class="list-row"><div><strong>'+esc(o.destination)+' · '+esc(o.fraction)+'</strong><span class="sub">'+esc(orderRef(o))+' · '+o.quantity+' ваг. · '+esc(o.owners_raw)+'</span></div><button type="button" class="secondary restore-order" data-id="'+esc(o.id)+'">Восстановить</button></div>').join('')||'<p class="blank">Выполненных заявок нет</p>';
 }
 function ownerCell(o){
+  if(needsApproval(o)){
+    const names=reviewed[o.id]?.join(' + ');
+    return '<span class="clip approval-label" title="'+esc(names||'Раскройте наряд для выбора собственников')+'">'+esc(names||'Ожидает согласования')+'</span>';
+  }
   const text=o.complex?(reviewed[o.id]??o.owners).join(' + '):o.owners_raw;
   return '<span class="clip" title="'+esc(o.owners_raw)+'">'+esc(text)+'</span>';
 }
 function statusBadge(r){
   const label=esc(stateLabels[r.state]);
-  const content=r.state==='review'?'Сверить':
+  const content=r.awaitingApproval?'Ожидает':r.state==='review'?'Сверить':
     (r.state==='complete'?'<span aria-hidden="true">✓</span>':'')+'<b>'+pct(r.possible_pct)+'</b>';
   return '<span class="state" title="'+label+'">'+content+'<span class="sr-only"> '+label+'</span></span>';
 }
@@ -338,7 +344,7 @@ function render(){
       '<td><div class="pair">'+picker.label(o,menus.get(o.id),dest,orderRef(o))+(badges||'<span class="minor" title="'+esc(sub)+'">'+esc(sub)+'</span>')+'</div></td>'+
       '<td>'+esc(o.fraction)+'</td><td>'+ownerCell(o)+'</td>'+
       '<td class="numeric quantity"><span class="mobile-label">'+(r?'Собрано':'Нужно')+' </span>'+(r?'<b>'+r.assigned+'</b><span class="plan"> / '+o.quantity+'</span>':o.quantity)+surplus+(r?'':fold)+'</td>'+
-      (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'?'—':r.available)+'</td>'+
+      (r?'<td class="numeric free"><span class="mobile-label">Доступно </span>'+(r.state==='complete'||r.awaitingApproval?'—':r.available)+'</td>'+
       '<td class="numeric proposal"><span class="mobile-label">Подобрано </span>'+pickCount(r,checked)+'</td>'+
       '<td class="numeric shortage"><span class="mobile-label">Дефицит </span>'+(r.deficit??'—')+'</td>'+
       '<td><div class="statusline">'+status+warning+
@@ -369,9 +375,46 @@ function extraForm(id,review){
   return '<form class="review-row extra" data-id="'+esc(id)+'"><span>Уже добавлено сверх '+review.prepared+' · всего '+review.required+'</span>'+fields+
     '<button type="submit" class="secondary">Подтвердить количества</button></form>';
 }
+function approvalBar(o){
+  if(!needsApproval(o))return '';
+  const saved=reviewed[o.id]?.join(' + ');
+  return '<div class="approval-bar"><span>'+esc(saved?'Согласованы '+saved:'Выберите разрешённых собственников из отчёта')+'</span>'+
+    '<button type="button" class="secondary edit-approval" data-id="'+esc(o.id)+'"'+(!report?' disabled':'')+'>'+
+    (saved?'Изменить':'Выбрать собственников')+'</button></div>';
+}
+const approvalDialog=$('approvalDialog');
+function openApproval(id){
+  const o=activeOrders().find(x=>x.id===id);
+  if(!o||!report||!needsApproval(o)||calculating||loading)return;
+  const approved=reviewed[id]||[],checked=new Set(approved.map(ownerKey));
+  const options=approvalOptions(o,report,approved);
+  approvalDialog.dataset.id=id;
+  $('approvalRef').textContent=[o.destination,orderRef(o),o.fraction,o.load_date].filter(Boolean).join(' · ');
+  $('approvalList').innerHTML=options.map(name=>'<label><input type="checkbox" value="'+esc(name)+'" '+
+    (checked.has(ownerKey(name))?'checked':'')+'><span>'+esc(name)+'</span></label>').join('')||
+    '<p>В отчёте нет собственников для этого рода вагонов.</p>';
+  $('revokeApproval').hidden=!approved.length;
+  $('saveApproval').disabled=!approved.length;
+  approvalDialog.showModal();
+}
+$('approvalList').addEventListener('change',()=>{
+  $('saveApproval').disabled=!$('approvalList').querySelector(':checked');
+});
+$('cancelApproval').onclick=()=>approvalDialog.close();
+function applyApproval(revoke){
+  const id=approvalDialog.dataset.id;
+  const names=[...$('approvalList').querySelectorAll('input:checked')].map(el=>el.value);
+  if(!revoke&&!names.length)return;
+  if(revoke)delete reviewed[id];else reviewed[id]=names;
+  approvalDialog.close();
+  recalc();
+}
+$('saveApproval').onclick=()=>applyApproval(false);
+$('revokeApproval').onclick=()=>applyApproval(true);
 function detail(o,r,checked){
   const meta=[orderLabel(o),o.railway,o.load_date,o.owners_raw,o.note].filter(Boolean);
-  if(!r)return '<section class="detail">'+[...meta,o.kind,o.consignee].filter(Boolean).map(esc).join(' · ')+'</section>';
+  if(!r)return '<section class="detail">'+[...meta,o.kind,o.consignee].filter(Boolean).map(esc).join(' · ')+approvalBar(o)+'</section>';
+  if(r.awaitingApproval)return '<section class="detail"><p class="conditions">'+meta.map(esc).join(' · ')+'</p>'+approvalBar(o)+'</section>';
   const picked=new Set(checked?r.wagons.map(w=>w.number):r.forecast),groups=new Map();
   const mark=checked?'<span class="picked">✓ В подборке</span>':'<span class="estimate">В прогнозе</span>';
   for(const w of r.matching){
@@ -403,7 +446,7 @@ function detail(o,r,checked){
      (result.reviews.some(g=>g.options.some(x=>x.ids.includes(o.id)))?'<button class="subtle to-review" type="button">Сверить группы</button>':'')+'</div>':'')+
     (r.extraReview?extraForm(o.id,r.extraReview):'')+
     (holds.has(o.id)?'<button class="secondary release" data-id="'+esc(o.id)+'">Подтвердить повторный подбор</button>':'')+
-    (o.complex?'<div class="review-row"><label>Собственники через +<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc(ownerDrafts.get(o.id)??(reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div>':'');
+    approvalBar(o)+(o.complex?'<div class="review-row"><label>Собственники через +<input class="ownerInput" data-id="'+esc(o.id)+'" value="'+esc(ownerDrafts.get(o.id)??(reviewed[o.id]||o.owners).join(' + '))+'"></label><button class="secondary confirmOwners" data-id="'+esc(o.id)+'">Подтвердить</button></div>':'');
   const summary=checked?'В подборке <b>'+r.wagons.length+'</b>':'Прогноз <b>'+(r.state==='review'?'—':r.proposed)+'</b>';
   return '<section class="detail" aria-label="'+(checked?'Подбор':'Просмотр')+' · '+esc(orderRef(o))+'">'+
     '<div class="summaryline"><span>Собрано <b>'+r.assigned+' / '+o.quantity+'</b></span><span>'+summary+'</span>'+
@@ -492,6 +535,8 @@ $('reportInput').addEventListener('change',e=>importFile('wagons',e.target.files
 $('orderRows').addEventListener('change',e=>{if(e.target.matches('input[type=checkbox]'))toggle(e.target.dataset.id,e.target.checked);});
 $('orderRows').addEventListener('input',e=>{if(e.target.matches('.ownerInput'))ownerDrafts.set(e.target.dataset.id,e.target.value);});
 $('orderRows').addEventListener('click',e=>{
+  const approval=e.target.closest('.edit-approval');
+  if(approval){openApproval(approval.dataset.id);return;}
   const number=e.target.closest('.group-number');
   if(number){
     const id=number.closest('tr.order').dataset.id;

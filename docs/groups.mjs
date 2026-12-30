@@ -1,6 +1,6 @@
-import {pairGroups} from './allocation.mjs?v=22';
-import {category} from './limits.mjs?v=22';
-import {key,ownerKey,quotaKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=22';
+import {pairGroups} from './allocation.mjs?v=23';
+import {category} from './limits.mjs?v=23';
+import {key,ownerKey,quotaKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=23';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);
@@ -82,7 +82,7 @@ function distribute(groups,assign,orders){
     }
     if(batch.size>rows.size)continue;
     const priority=orders.filter(o=>rows.has(o)).sort((a,b)=>(a.timing.queue||Infinity)-(b.timing.queue||Infinity)||
-      a.strictDistance-b.strictDistance);
+      a.groupStart-b.groupStart||a.strictDistance-b.strictDistance);
     for(const {c,o} of pairGroups([...batch],priority))assign(c,o);
   }
 }
@@ -110,12 +110,29 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
   const assigned=new Map(),groups=new Map(),contexts=[],matches={},members=reportGroupMembers(report);
   const families=new Map(orders.map(o=>[o.id,orderFamily(o)]));
   const origins=priorGroups(previous?.members,members);
+  // The same name can be issued again after departure. Keep the known
+  // numbers of archived groups across empty reports, not a reservation on a name.
+  const retired={};
+  for(const id of removed){
+    const numbers=new Set(previous?.retired?.[id]||[]);
+    for(const [group,order] of Object.entries(previous?.matches||{})){
+      if(order===id)for(const n of previous.members?.[group]||[])numbers.add(n);
+    }
+    if(numbers.size)retired[id]=[...numbers];
+  }
   const initialIssues=new Set(orders.filter(o=>get(issues,o.id).length).map(o=>o.id));
   const byId=new Map(orders.map(o=>[o.id,o]));
   for(const w of report.wagons)if(isAssigned(w))push(groups,groupId(w),w);
   for(const [id,ws] of groups){
+    // A completed order can disappear from the sheet before its wagons leave the report.
+    if(origins.has(id)&&previous?.matches?.[origins.get(id)]==='__retired__'){
+      matches[id]='__retired__';
+      continue;
+    }
     const [dest,frac,kind]=JSON.parse(id);
-    const candidates=orders.filter(o=>directionKey(o.destination)===directionKey(dest)&&fractionKey(o.fraction)===frac&&key(o.kind)===kind);
+    const candidates=orders.filter(o=>!o.awaitingApproval&&directionKey(o.destination)===directionKey(dest)&&
+      fractionKey(o.fraction)===frac&&key(o.kind)===kind&&
+      (!retired[o.id]||ws.some(w=>retired[o.id].includes(w.number))));
     if(!candidates.length)continue;
     const comp=new Map(candidates.map(o=>[o.id,o.ownerLimits?.mode==='additional'?ws:ws.filter(w=>compatible(o,w))]));
     let plausible=candidates.filter(o=>comp.get(o.id).length||o.complex);
@@ -170,7 +187,9 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
   }
   for(const c of contexts){
     const old=previous?.members?.[c.id];
-    const changed=old?.length&&!origins.has(c.id);
+    const prior=previous?.matches?.[c.id];
+    const reused=(removed.has(prior)||prior==='__retired__')&&!c.ws.some(w=>old?.includes(w.number));
+    const changed=old?.length&&!origins.has(c.id)&&!reused;
     // Persist the review until the operator explicitly decides on the new group.
     if(changed||previous?.pendingGroups?.includes(c.id)&&!Object.hasOwn(mappings,c.id)){
       c.reason='Состав группы существенно изменился. Подтвердите её принадлежность заново.';
@@ -260,6 +279,6 @@ export function matchGroups(orders,report,mappings,issues,notices,removed,previo
       choice:c.chosen&&c.chosen!=='__ignore__'?byId.get(c.chosen)?.id:''};
     (c.chosen?resolved:reviews).push(record);
   }
-  return {assigned,reviews,resolved,matches,members,pendingGroups:contexts.filter(c=>c.changed).map(c=>c.id)};
+  return {assigned,reviews,resolved,matches,members,retired,pendingGroups:contexts.filter(c=>c.changed).map(c=>c.id)};
 }
 

@@ -1,5 +1,5 @@
-import {key,directionKey,fractionKey} from './rules.mjs?v=22';
-import {priorGroups} from './groups.mjs?v=22';
+import {key,directionKey,fractionKey} from './rules.mjs?v=23';
+import {priorGroups} from './groups.mjs?v=23';
 
 // A row stays in its dispatch position. Only whole PDF groups move.
 // In particular an occupied destination must accept the returning group.

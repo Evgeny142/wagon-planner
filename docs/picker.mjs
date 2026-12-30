@@ -1,4 +1,4 @@
-import {formatGroupDirection} from './groups.mjs?v=22';
+import {formatGroupDirection} from './groups.mjs?v=23';
 
 // A single dialog outside the table. Native modal focus keeps the
 // folder watcher from applying a new document while a choice is in progress.

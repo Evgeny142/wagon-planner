@@ -1,10 +1,11 @@
-import {key,ownerKey,quotaKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=22';
-import {orderTiming,reportDay,dateStatus,pickPriority,strictDistance} from './timing.mjs?v=22';
-import {matchGroups} from './groups.mjs?v=22';
-import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=22';
-import {older,optimal} from './allocation.mjs?v=22';
-import {verifyPlan} from './verify.mjs?v=22';
-export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=22';
+import {key,ownerKey,quotaKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=23';
+import {needsApproval} from './continuity.mjs?v=23';
+import {groupStart,orderTiming,reportDay,dateStatus,pickPriority,strictDistance} from './timing.mjs?v=23';
+import {matchGroups} from './groups.mjs?v=23';
+import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=23';
+import {older,optimal} from './allocation.mjs?v=23';
+import {verifyPlan} from './verify.mjs?v=23';
+export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=23';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={},confirmedCounts={}){
@@ -14,6 +15,12 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     const o={...raw,reviewedOwners:Object.hasOwn(reviewed,raw.id),ownerKeys:new Set((reviewed[raw.id]||raw.owners).map(ownerKey).filter(Boolean)),ownerLimits:ownerLimits(raw.owners_raw,raw.quantity)};
     if(o.ownerLimits?.automatic)o.complex=false;
     o.timing=raw.timing??orderTiming(raw);
+    o.groupStart=groupStart(o,day);
+    if(needsApproval(o)){
+      o.ownerKeys=new Set((reviewed[o.id]||[]).map(ownerKey).filter(Boolean));
+      o.awaitingApproval=!o.ownerKeys.size;
+      if(o.awaitingApproval)push(issues,o.id,'Ожидает согласования собственников.');
+    }
     o.dateStatus=dateStatus(o.timing,day);
     o.priority=pickPriority(o);
     o.strictDistance=strictDistance(o.timing,day);
@@ -25,13 +32,13 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
         push(issues,o.id,'Сверенные собственники не совпадают с количествами в разнарядке.');o.invalidOwnerReview=true;
       }
     }
-    if(!o.ownerKeys.size)push(issues,o.id,'Не заданы допустимые собственники.');
+    if(!o.ownerKeys.size&&!o.awaitingApproval)push(issues,o.id,'Не заданы допустимые собственники.');
     if(o.complex&&!o.reviewedOwners&&!o.ownerLimits?.entries)push(issues,o.id,'Сверьте составное поле собственников и индивидуальные ограничения.');
     if(fold.has(o.id))push(issues,o.id,'Ранее собранная группа исчезла из отчёта. Проверьте, актуален ли наряд.');
     o.typeLimits=localCaps(o);
     orders.push(o);
   }
-  const {assigned,reviews,resolved,matches,members,pendingGroups}=matchGroups(orders,report,mappings,issues,notices,removed,previous);
+  const {assigned,reviews,resolved,matches,members,pendingGroups,retired}=matchGroups(orders,report,mappings,issues,notices,removed,previous);
   const active=orders.filter(o=>!removed.has(o.id));
   const stations=stationLimits(dispatch,orders,report),progress={};
   const remaining=new Map(active.map(o=>[o.id,Math.max(0,o.quantity-get(assigned,o.id).length)]));
@@ -101,7 +108,7 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
     const possible=actual+proposed.length;
     const innovation=info.innov?{...info.innov,onlyUniversal:onlyUniversal(o.note)}:null;
     const ownerCaps=o.ownerLimits?.entries?.map(e=>({label:e.label,limit:ownerCap(o,e.key),picked:proposed.filter(w=>quotaKey(o,ownerKey(w.owner))===e.key).length}))??null;
-    return {id,dateStatus:o.dateStatus,assigned:actual,surplus,available:pool.length,proposed:proposed.length,innovation,universal:info.universal??null,extraReview:o.extraReview,ownerCaps,current_pct:Math.min(100,Math.round(1000*actual/o.quantity)/10),
+    return {id,awaitingApproval:!!o.awaitingApproval,dateStatus:o.dateStatus,assigned:actual,surplus,available:pool.length,proposed:proposed.length,innovation,universal:info.universal??null,extraReview:o.extraReview,ownerCaps,current_pct:Math.min(100,Math.round(1000*actual/o.quantity)/10),
       possible_pct:problem.length?null:Math.min(100,Math.round(1000*possible/o.quantity)/10),deficit:problem.length?null:Math.max(0,o.quantity-possible),
       state:problem.length?'review':!remaining.get(id)?'complete':possible===o.quantity?'possible':proposed.length?'partial':'short',
       issues:[...new Set(problem)],notices:[...new Set(get(notices,id))],
@@ -110,6 +117,6 @@ export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},hol
       wagons:selected?proposed:[],forecast:selected?[]:proposed.map(w=>w.number),matching:selected?c:pool};
   });
   verifyPlan({orders:active,report,rows,selected:selectedSet,assigned,stations,outstay:dispatch.outstay_allowed});
-  return {rows,reviews,resolved,matches,members,pendingGroups,progress,report_count:report.wagons.length,empty_count:report.wagons.filter(w=>key(w.cargo)==='порож'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length,
+  return {rows,reviews,resolved,matches,members,pendingGroups,retired,progress,report_count:report.wagons.length,empty_count:report.wagons.filter(w=>key(w.cargo)==='порож'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length,
     outstay_count:report.wagons.filter(w=>key(w.cargo)==='отстой'&&key(w.state)==='исправный'&&key(w.kind)==='пв').length};
 }
