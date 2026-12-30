@@ -59,13 +59,14 @@ test('real PDF.js extraction of synthetic Cyrillic PDF, split number and total',
   assert.equal(result.audit.joined,1);
   assert.equal(result.audit.total,1);
 });
-function page(clock,numbers,total){
+function page(clock,numbers,total,extraRows=[]){
   const line=(values,y)=>values.map((str,i)=>({str,transform:[1,0,0,1,100*(i+1),y],width:10}));
   const header=['Владелец','№','Вид','Разме','испр','Дата','Время','Простой,','Пере-й,','Вид груза','Направление','Станция','Путь','Клиент','№','№'];
   const row=n=>['А',n,'ПВ','20','Исправный','19.12.2026','02:35','45','','ПОРОЖ','','Станция','путь 45'];
   const items=[
     ...(clock?line(['Простой вагонов на '+clock],750):[]),
     ...line(header,700),...numbers.flatMap((n,i)=>line(row(n),600-30*i)),
+    ...extraRows.flatMap((cells,i)=>line(cells,350-20*i)),
     ...(total?line(['Итого вагонов '+total],200):[])
   ];
   return {getTextContent:async()=>({items}),cleanup(){}};
@@ -80,6 +81,23 @@ test('one timestamp for multiple pages, audit duplicates and page counts',async(
   assert.equal(result.audit.duplicates,1);
   assert.deepEqual(result.audit.counts,[1,2]);
   assert.equal(result.wagons.length,2);
+});
+const subtotal=['Итог по влад.','','','','','','','123','96'];
+test('a final page may contain only an owner subtotal or a verified grand total',async()=>{
+  for(const last of [page('',[],null,[subtotal]),page('',[],1),page(clock,[],1,[subtotal])]){
+    const result=await read(first,last);
+    assert.deepEqual(result.audit.counts,[1,0]);
+    assert.deepEqual(result.wagons.map(w=>w.number),['12345678']);
+  }
+  await assert.rejects(read(first,page('',[],2,[subtotal])),/распознано 1/);
+});
+test('a subtotal cannot mask empty pages, unrecognized text or damaged records',async()=>{
+  const last=page('',[],null,[subtotal]);
+  await assert.rejects(read(page(clock,[],null,[subtotal])),/ни одного вагона/);
+  await assert.rejects(read(first,last,first),/Страница 2/);
+  for(const extra of [[],[['Итог по влад.']],[subtotal,['неразборчиво']],[['Страница 2']]])
+    await assert.rejects(read(first,page('',[],null,extra)),/ни одного вагона/);
+  await assert.rejects(read(first,page('', ['1234X678'],null,[subtotal])),/Номер вагона/);
 });
 test('reject mixed days, mixed times and missing first timestamp',async()=>{
   for(const stamp of ['20 декабря 06 час 49 мин','19 декабря 06 час 50 мин'])

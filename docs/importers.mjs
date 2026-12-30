@@ -1,7 +1,7 @@
-import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=20';
-import {orderTiming,parseStamp} from './timing.mjs?v=20';
-export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=20';
-export {orderTiming} from './timing.mjs?v=20';
+import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=21';
+import {orderTiming,parseStamp} from './timing.mjs?v=21';
+export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=21';
+export {orderTiming} from './timing.mjs?v=21';
 const MAX=30*1024*1024, TOTAL=100*1024*1024;
 function bytes(data){const b=new Uint8Array(data);if(!b.length||b.length>MAX)throw Error('Файл пуст или больше 30 МБ.');return b;}
 function xml(data,saxLib){
@@ -209,6 +209,9 @@ export async function readWagons(data,pdf,onProgress=()=>{},cutoff){
           if(!clock||parsed.year){clock=parsed;stamp=value;}
         }
         const count=value.match(/^(?:всего|итого)\s+(?:вагонов|ваг\.?)\s*[:=—–-]?\s*(\d+)\s*$/iu);
+        // A page break can separate the last owner subtotal from its wagon rows.
+        // Match the entire line so a partial record cannot qualify as a total.
+        line.isTotal=!!count||/^итог(?:о)?\s+по\s+влад(?:\.|ельцу)?\s+\d+\s+\d+$/iu.test(value);
         if(count){
           if(total!=null&&total!==Number(count[1]))throw Error('Противоречивые итоги PDF.');
           total=Number(count[1]);
@@ -247,7 +250,10 @@ export async function readWagons(data,pdf,onProgress=()=>{},cutoff){
         if(wagons.has(number))duplicates++;
         wagons.set(number,w);found++;
       }
-      if(!found)throw Error('Страница '+pageNo+': не найдено ни одного вагона.');
+      if(!found){
+        const totalsOnly=pageNo===pages&&wagons.size>0&&byY.length>0&&byY.every(line=>line.isTotal);
+        if(!totalsOnly)throw Error('Страница '+pageNo+': не найдено ни одного вагона.');
+      }
       counts.push(found);page.cleanup();
       if(pageNo===1&&pages>1&&Number.isFinite(cutoff)){
         const time=pageTime(clock,stamp,wagons);

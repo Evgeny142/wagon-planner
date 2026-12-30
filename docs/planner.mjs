@@ -1,10 +1,10 @@
-import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=20';
-import {orderTiming,reportDay,dateStatus,pickPriority,strictDistance} from './timing.mjs?v=20';
-import {matchGroups} from './groups.mjs?v=20';
-import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=20';
-import {older,optimal} from './allocation.mjs?v=20';
-import {verifyPlan} from './verify.mjs?v=20';
-export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=20';
+import {key,ownerKey,ownerCap,fgk,onlyUniversal,ownerLimits,quotaStation} from './rules.mjs?v=21';
+import {orderTiming,reportDay,dateStatus,pickPriority,strictDistance} from './timing.mjs?v=21';
+import {matchGroups} from './groups.mjs?v=21';
+import {stationLimits,category,localCaps,isFree,canPick,capped,ownerProgress} from './limits.mjs?v=21';
+import {older,optimal} from './allocation.mjs?v=21';
+import {verifyPlan} from './verify.mjs?v=21';
+export {groupId,formatGroupDirection,matchedDestination,reportGroupMembers,sameGroup} from './groups.mjs?v=21';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export function makePlan(dispatch,report,selected=[],mappings={},reviewed={},holds=[],completed=[],previous={},confirmedCounts={}){
