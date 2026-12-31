@@ -136,3 +136,22 @@ test('older multipage PDF can stop after its dated first page, equal and ambiguo
   assert.deepEqual(seen,[1,2]);
   assert.equal(closed,3);
 });
+
+for(const ext of ['ods','xlsx','xlsm']){
+  test(ext+' excludes hidden orders and limits, keeps dated instructions out of the period',async()=>{
+    const load=state=>readOrders(sample(ext,state),'demo.'+ext,sax);
+    const wagons=Array.from({length:3},(_,i)=>({number:String(10101010+i),kind:'ПВ',owner:'ФГК аг',
+      direction:'',cargo:'ПОРОЖ',state:'Исправный',path:'5',hours:42-i}));
+    const picked=d=>makePlan(d,{wagons},[d.orders.at(-1).id]).rows.at(-1).proposed;
+    const visible=await load('visible');
+    assert.equal(visible.orders.length,2);
+    assert.equal(visible.outstay_allowed,false);
+    assert.equal(picked(visible),1);
+    const d=await load('hidden');
+    assert.deepEqual(d.orders.map(o=>o.id),[ext==='ods'?'Лист:10':'Лист:9']);
+    assert.deepEqual(d.notes,['Вагоны из отстоя берем в погрузку','Накопление ПВ, отгрузка после 08.01.2027г']);
+    assert.deepEqual(d.dates,['01.01.2027','02.01.2027 — 12.01.2027']);
+    assert.equal(d.outstay_allowed,true);
+    assert.equal(picked(d),3);
+  });
+}

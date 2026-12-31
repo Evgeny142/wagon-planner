@@ -1,5 +1,5 @@
 // Parsed data is limited to this tab. The imported files themselves are not stored.
-const sessionKey='wagon-planner:work:v11:'+location.pathname;
+const sessionKey='wagon-planner:work:v12:'+location.pathname;
 export function storeWork(snapshot){
   try{
     sessionStorage.setItem(sessionKey,JSON.stringify(snapshot));

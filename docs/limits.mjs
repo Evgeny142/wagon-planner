@@ -1,4 +1,4 @@
-import {key,ownerKey,quotaKey,awaitingTransfer,fgk,innovativeOwner,onlyUniversal,quotaStation,compatible,ownerCap} from './rules.mjs?v=23';
+import {key,ownerKey,quotaKey,awaitingTransfer,fgk,innovativeOwner,onlyUniversal,quotaStation,compatible,ownerCap} from './rules.mjs?v=24';
 
 const escapeRE=s=>s.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&');
 export function category(owner){

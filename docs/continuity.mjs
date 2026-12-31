@@ -1,4 +1,4 @@
-import {key,ownerKey,awaitingTransfer,innovativeOwner,directionKey,fractionKey} from './rules.mjs?v=23';
+import {key,ownerKey,awaitingTransfer,innovativeOwner,directionKey,fractionKey} from './rules.mjs?v=24';
 
 export const needsApproval=o=>/^по\s+согласованию[.!]?$/u.test(key(o.owners_raw));
 export function approvalOptions(order,report,approved=[]){

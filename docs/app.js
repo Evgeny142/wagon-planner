@@ -1,16 +1,16 @@
 import * as pdf from './vendor/pdf.mjs';
-import {needsApproval,approvalOptions,nextDispatch} from './continuity.mjs?v=23';
-import {ownerKey,outstayAllowed} from './importers.mjs?v=23';
-import {reportGroupMembers,formatGroupDirection,matchedDestination} from './groups.mjs?v=23';
-import {exchangeMenus,changeGroup,carryAssignments} from './exchanges.mjs?v=23';
-import {groupPicker} from './picker.mjs?v=23';
-import {reportTime,freshness} from './timing.mjs?v=23';
-import {folderController} from './folders.mjs?v=23';
-import {documentReader} from './documents.mjs?v=23';
-import {calculateSnapshot} from './calculation.mjs?v=23';
-import {calculator} from './background.mjs?v=23';
-import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=23';
-const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=23',import.meta.url),{type:'module'}));
+import {needsApproval,approvalOptions,nextDispatch} from './continuity.mjs?v=24';
+import {ownerKey,outstayAllowed} from './importers.mjs?v=24';
+import {reportGroupMembers,formatGroupDirection,matchedDestination} from './groups.mjs?v=24';
+import {exchangeMenus,changeGroup,carryAssignments} from './exchanges.mjs?v=24';
+import {groupPicker} from './picker.mjs?v=24';
+import {reportTime,freshness} from './timing.mjs?v=24';
+import {folderController} from './folders.mjs?v=24';
+import {documentReader} from './documents.mjs?v=24';
+import {calculateSnapshot} from './calculation.mjs?v=24';
+import {calculator} from './background.mjs?v=24';
+import {storeWork,forgetWork,readWork,historyOf} from './session.mjs?v=24';
+const calculate=calculator(()=>new Worker(new URL('./worker.mjs?v=24',import.meta.url),{type:'module'}));
 pdf.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.mjs', import.meta.url).href;
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -22,7 +22,7 @@ let stored=true,oldReport=false,restored=false;
 let openDetails=new Set(),openPaths=new Map();
 let files={orders:'',wagons:''};
 let origins={},menus=new Map();
-const completionKey='wagon-planner:completed:v1';
+const completionKey='wagon-planner:completed:v2';
 const activeOrders=()=>dispatch?.orders.filter(o=>!completed.has(o.id))||[];
 
 function loadCompleted(data,fingerprint) {

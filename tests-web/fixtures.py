@@ -17,12 +17,32 @@ def spreadsheet(ext, request):
             rows[1].copy(),
             ['87654321', '1', 'Пункт Б', '5-20', 'А + Б', '1', 'ПВ', ''],
         ])
+    if request in ('hidden','visible'):
+        rows[1] = ['12345678', '1', 'Пункт А', '5-20', 'ФГК аг', '3', 'ПВ', '']
+        rows[1:1] = [
+            ['01.01.2027'],
+            ['02.01.2027 — 12.01.2027'],
+            ['Пункт А не более — 1 универсальных'],
+            ['Вагоны из отстоя не брать'],
+            ['99999999','1','Пункт Б','5-20','А','1','ПВ',''],
+            ['Вагоны из отстоя берем в погрузку'],
+            ['Накопление ПВ, отгрузка после 08.01.2027г'],
+        ]
     buf = BytesIO()
     with ZipFile(buf, 'w', compression=ZIP_DEFLATED) as z:
         if ext == 'ods':
             body = ''.join('<table:table-row>' + ''.join(
                 f'<table:table-cell><text:p>{v}</text:p></table:table-cell>' for v in row)
                 + '</table:table-row>' for row in rows)
+            if request == 'hidden':
+                split = body.split('<table:table-row>')[1:]
+                for i, row in enumerate(split, 1):
+                    props = {4:' table:visibility="collapse" table:number-rows-repeated="2"',
+                             5:' table:visibility="filter"'}.get(i, '')
+                    split[i-1] = f'<table:table-row{props}>' + row
+                split[5] = ('<table:table-row-group table:display="false">' +
+                            split[5] + '</table:table-row-group>')
+                body = ''.join(split)
             z.writestr('content.xml', '<doc xmlns:table="table" xmlns:text="text">'
                        '<table:table table:name="Лист">' + body + '</table:table></doc>')
         else:
@@ -33,6 +53,9 @@ def spreadsheet(ext, request):
             body = ''.join(f'<row r="{n}">' + ''.join(
                 f'<c r="{chr(65+i)}{n}" t="inlineStr"><is><t>{v}</t></is></c>'
                 for i, v in enumerate(row)) + '</row>' for n, row in enumerate(rows, 1))
+            if request == 'hidden':
+                for i, prop in [(4,'hidden="1"'),(5,'hidden="true"'),(6,'ht="0"')]:
+                    body = body.replace(f'<row r="{i}">', f'<row r="{i}" {prop}>')
             z.writestr('xl/worksheets/sheet1.xml', '<worksheet><sheetData>' + body +
                        '</sheetData></worksheet>')
     return buf.getvalue()

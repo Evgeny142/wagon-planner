@@ -1,7 +1,7 @@
-import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=23';
-import {orderTiming,parseStamp} from './timing.mjs?v=23';
-export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=23';
-export {orderTiming} from './timing.mjs?v=23';
+import {clean,key,ownerParts,ownerLimits} from './rules.mjs?v=24';
+import {orderTiming,parseStamp} from './timing.mjs?v=24';
+export {clean,key,ownerParts,ownerLimits,ownerKey,innovativeOwner,onlyUniversal,directionKey,fractionKey} from './rules.mjs?v=24';
+export {orderTiming} from './timing.mjs?v=24';
 const MAX=30*1024*1024, TOTAL=100*1024*1024;
 function bytes(data){const b=new Uint8Array(data);if(!b.length||b.length>MAX)throw Error('Файл пуст или больше 30 МБ.');return b;}
 function xml(data,saxLib){
@@ -59,14 +59,32 @@ export function zipReader(data){
   }
   return {get,has:name=>entries.has(name)};
 }
+// Keep original row numbers, including repeated and hidden ODS rows.
+function* odsRows(parent,collapsed=false){
+  for(const node of parent.children){
+    const type=local(node);
+    if(type==='table-row'){
+      const hidden=collapsed||['collapse','filter'].includes(attr(node,'visibility'));
+      yield [node,hidden];
+    }else if(['table-row-group','table-header-rows','table-rows'].includes(type)){
+      yield* odsRows(node,collapsed||/^(false|0)$/iu.test(attr(node,'display')));
+    }
+  }
+}
 async function getRows(data,name,saxLib){
   const z=zipReader(data), out=[];
   if(/\.ods$/iu.test(name)){
     const content=await z.get('content.xml');if(!content)throw Error('Не найден content.xml.');
-    for(const sheet of all(xml(content,saxLib),'table')){
-      if(!attr(sheet,'name'))continue;
+    const doc=xml(content,saxLib);
+    const hiddenSheets=new Set(all(doc,'style').filter(style=>
+      /^(false|0)$/iu.test(attr(first(style,'table-properties'),'display'))).map(style=>attr(style,'name')));
+    for(const sheet of all(doc,'table')){
+      if(!attr(sheet,'name')||hiddenSheets.has(attr(sheet,'style-name')))continue;
       let rowno=0;
-      for(const row of all(sheet,'table-row')){
+      for(const [row,hidden] of odsRows(sheet)){
+        const repeat=Number(attr(row,'number-rows-repeated')||1);
+        if(!Number.isSafeInteger(repeat)||repeat<1)throw Error('Неверные повторения строк.');
+        if(hidden){rowno+=repeat;continue;}
         const vals=[];
         for(const c of row.children){
           if(!['table-cell','covered-table-cell'].includes(local(c)))continue;
@@ -74,7 +92,6 @@ async function getRows(data,name,saxLib){
           const val=clean(children(c,'p').map(text).join(' ')||attr(c,'value')||'');
           for(let j=0;j<n;j++)vals.push(val);
         }
-        const repeat=Number(attr(row,'number-rows-repeated')||1);if(!Number.isSafeInteger(repeat)||repeat<1)throw Error('Неверные повторения строк.');
         if(vals.some(Boolean)){if(rowno+repeat>15000)throw Error('Слишком много строк.');for(let j=0;j<repeat;j++)out.push([attr(sheet,'name'),rowno+j+1,vals]);}rowno+=repeat;
       }
     }
@@ -85,11 +102,13 @@ async function getRows(data,name,saxLib){
     const ss=strings?all(xml(strings,saxLib),'si').map(n=>all(n,'t').map(text).join('')):[];
     const rels=new Map(all(xml(rel,saxLib),'Relationship').map(n=>[attr(n,'Id'),attr(n,'Target')]));
     for(const sheet of all(xml(wb,saxLib),'sheet')){
+      if(['hidden','veryHidden'].includes(attr(sheet,'state')))continue;
       const target=rels.get(attr(sheet,'r:id'));if(!target||target.includes('..')||/^[a-z]+:/i.test(target))throw Error('Неподдерживаемая ссылка листа.');
       const path=target.startsWith('/')?target.slice(1):'xl/'+target;
       const content=await z.get(path);if(!content)throw Error('Не найден лист '+attr(sheet,'name'));
       const r=all(xml(content,saxLib),'row');if(r.length>15000)throw Error('Слишком много строк.');
       for(const [idx,row] of r.entries()){
+        if(/^(1|true)$/iu.test(attr(row,'hidden'))||Number(attr(row,'ht'))===0)continue;
         const vals=[];let last=-1;
         for(const c of children(row,'c')){
           const ref=attr(c,'r')||'', letters=ref.match(/^[A-Z]+/u)?.[0];
@@ -114,6 +133,9 @@ export function outstayAllowed(notes){
     n.replace(/[,–—:]/gu,' ').replace(/[.!]+$/u,'').replace(/\s+/gu,' ').trim()));
 }
 
+// Only a standalone date or period can set the dispatch clock.
+const dateHeading=/^(?:(?:разнарядка|период|дата)(?:\s+погрузки)?\s*[:–—-]?\s*)?(?:(?:на|с|от)\s+)?\d{1,2}[./]\d{1,2}[./]\d{4}(?:\s*г\.?)?(?:\s*(?:[-–—]|по|до)\s*\d{1,2}[./]\d{1,2}[./]\d{4}(?:\s*г\.?)?)?$/iu;
+const datedText=value=>/\d{1,2}[./]\d{1,2}[./]\d{4}/u.test(value)&&!dateHeading.test(value);
 export async function readOrders(data,name,saxLib=globalThis.sax){
   const rows=await getRows(data,name,saxLib), orders=[],notes=[],dates=[];
   let columns=null,sheetCurrent=null,section='';
@@ -145,9 +167,15 @@ export async function readOrders(data,name,saxLib=globalThis.sax){
     }else{
       if(get('destination')&&get('owners_raw')&&/^\d+$/u.test(get('quantity')))
         throw Error('Строка '+rowno+' похожа на наряд, но номер заявки не распознан. Проверьте разнарядку.');
-      const c=get('request');if(c){if(/\d{2}\.\d{2}\.\d{4}/u.test(c))dates.push(c);else if(mentionsOutstay.test(c)||/(?:вагон|долгосто|не более|заказ|иннов|только\s+универсальн)/iu.test(c))notes.push(c);else if(c.length<=100)section=c;}
-      // Quota instructions may also occupy merged cells outside the request column.
-      for(const value of cells)if(mentionsOutstay.test(value)||/иннов|универсальн/iu.test(value))notes.push(value);
+      const c=get('request');
+      if(c){
+        if(dateHeading.test(c))dates.push(c);
+        else if(datedText(c)||mentionsOutstay.test(c)||/вагон|долгосто|не более|заказ|иннов|универсальн|накоплен|отгрузк/iu.test(c))notes.push(c);
+        else if(c.length<=100)section=c;
+      }
+      // Instructions can start outside the request column in merged rows.
+      for(const value of cells)if(value&&value!==c&&(mentionsOutstay.test(value)||
+        /иннов|универсальн/iu.test(value)||datedText(value)))notes.push(value);
     }
   }
   if(!orders.length)throw Error('Не найдено ни одной строки наряда. Проверьте формат разнарядки.');

@@ -1,6 +1,6 @@
-import {pairGroups} from './allocation.mjs?v=23';
-import {category} from './limits.mjs?v=23';
-import {key,ownerKey,quotaKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=23';
+import {pairGroups} from './allocation.mjs?v=24';
+import {category} from './limits.mjs?v=24';
+import {key,ownerKey,quotaKey,awaitingTransfer,directionKey,fractionKey,compatible} from './rules.mjs?v=24';
 const get=(m,k,d=[])=>m.has(k)?m.get(k):d;
 const push=(m,k,v)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(v);};
 export const groupId=w=>JSON.stringify([key(w.direction),fractionKey(w.cargo),key(w.kind)]);

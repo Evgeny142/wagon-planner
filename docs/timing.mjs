@@ -1,4 +1,4 @@
-import {key} from './rules.mjs?v=23';
+import {key} from './rules.mjs?v=24';
 // Queue and strict window are independent, even when both occur in one note.
 export function orderTiming(o){
   const note=key(o.note).replace(/№/gu,'#').normalize('NFKC').toLowerCase();

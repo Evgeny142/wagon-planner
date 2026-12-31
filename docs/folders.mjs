@@ -1,5 +1,5 @@
-import {folderFiles,folderCatalog,folderSetting,newerOrder,newerReport} from './folder.mjs?v=23';
-import {freshness} from './timing.mjs?v=23';
+import {folderFiles,folderCatalog,folderSetting,newerOrder,newerReport} from './folder.mjs?v=24';
+import {freshness} from './timing.mjs?v=24';
 
 export function folderController({$,readDocument,importFile,getState,startPlan}){
   // The folder is read-only. Only a user gesture can open the picker or renew
